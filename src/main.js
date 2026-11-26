@@ -726,9 +726,11 @@ function bindEvents() {
         return;
       }
       await refreshAll();
-      const bilan = `✅ Synchronisé sur Google Drive (${res.photosEnvoyees} photo(s), ${res.totalEvents} lignes) — Horodatage Google : ${res.serverTimestamp}`;
+      const extraFail = res.photosEchouees ? `, ${res.photosEchouees} à réessayer` : '';
+      const extraSkip = res.photosDejaPresentes ? `, ${res.photosDejaPresentes} déjà sur Drive` : '';
+      const bilan = `✅ Synchronisé sur Google Drive (${res.photosEnvoyees} photo(s) envoyée(s)${extraSkip}${extraFail}, ${res.totalEvents} lignes) — Horodatage Google : ${res.serverTimestamp}`;
       $('syncStatusBox').textContent = bilan;
-      showToast('☁️ Synchronisation Google Drive réussie !', 'success');
+      showToast(res.photosEchouees ? `⚠️ Synchro partielle (${res.photosEchouees} photo(s) à réessayer)` : '☁️ Synchronisation Google Drive réussie !', res.photosEchouees ? 'info' : 'success');
     } catch (err) {
       $('syncStatusBox').textContent = `❌ ${err.message}`;
       showToast(`Échec synchro : ${err.message}`, 'error', 5000);
