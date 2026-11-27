@@ -747,7 +747,8 @@ function bindEvents() {
         $('syncStatusBox').textContent = `⬇️ ${msg}`;
       }, true);
       await refreshAll();
-      const msg = `✅ Restauration terminée : ${res.eventsRestaures} pointage(s) et ${res.photosRestaurees} photo(s) récupérés.`;
+      const extraFail = res.photosEchouees ? ` (${res.photosEchouees} photo(s) à réessayer)` : '';
+      const msg = `✅ Restauration terminée : ${res.eventsRestaures} pointage(s) et ${res.photosRestaurees} photo(s) récupérés${extraFail}.`;
       $('syncStatusBox').textContent = msg;
       showToast(msg, 'success', 5000);
     } catch (err) {

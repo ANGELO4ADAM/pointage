@@ -18,36 +18,91 @@ import { base64ToBlob, blobToBase64, isOnlineNow } from './native.js';
 
 let _syncInProgress = false;
 
-async function postToDriveScript(scriptUrl, payload, timeoutMs = 45000) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    // text/plain évite le preflight CORS sur Apps Script tout en transportant du JSON pur
-    const resp = await fetch(scriptUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify(payload),
-      signal: controller.signal
-    });
-    const text = await resp.text();
-    let json;
-    try {
-      json = JSON.parse(text);
-    } catch {
-      throw new Error(`Réponse Google Drive inattendue (HTTP ${resp.status}). Vérifiez le déploiement du script.`);
-    }
-    if (!json.ok) {
-      throw new Error(json.error || 'Échec de synchronisation Google Drive.');
-    }
-    return json;
-  } catch (err) {
-    if (err?.name === 'AbortError') {
-      throw new Error('Délai dépassé lors de l’envoi vers Google Drive (connexion trop lente).');
-    }
-    throw err;
-  } finally {
-    clearTimeout(timer);
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isTransientNetworkError(err) {
+  if (!err) return false;
+  if (err.name === 'AbortError') return true;
+  const msg = String(err.message || err).toLowerCase();
+  return (
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('load failed') ||
+    msg.includes('network request failed') ||
+    msg.includes('err_network') ||
+    msg.includes('timeout')
+  );
+}
+
+function formatDriveError(err) {
+  if (err?.name === 'AbortError') {
+    return new Error('Délai dépassé avec Google Drive (photo lourde ou connexion lente). Réessayez en Wi-Fi en gardant l’écran allumé.');
   }
+  if (isTransientNetworkError(err)) {
+    return new Error('Connexion interrompue avec Google Drive (micro-coupure réseau, mise en veille ou photo volumineuse). Vérifiez le Wi-Fi/4G et réessayez.');
+  }
+  return err instanceof Error ? err : new Error(String(err));
+}
+
+async function acquireScreenWakeLock() {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.wakeLock?.request) {
+      return await navigator.wakeLock.request('screen');
+    }
+  } catch {
+    // WakeLock non supporté ou refusé par la WebView : on continue normalement
+  }
+  return null;
+}
+
+async function releaseScreenWakeLock(lock) {
+  try {
+    if (lock && !lock.released) await lock.release();
+  } catch {
+    // Ignorer
+  }
+}
+
+async function postToDriveScript(scriptUrl, payload, timeoutMs = 45000, maxAttempts = 3) {
+  let lastErr = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      // text/plain évite le preflight CORS sur Apps Script tout en transportant du JSON pur
+      const resp = await fetch(scriptUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(payload),
+        redirect: 'follow',
+        credentials: 'omit',
+        signal: controller.signal
+      });
+      const text = await resp.text();
+      let json;
+      try {
+        json = JSON.parse(text);
+      } catch {
+        throw new Error(`Réponse Google Drive inattendue (HTTP ${resp.status}). Vérifiez le déploiement du script.`);
+      }
+      if (!json.ok) {
+        throw new Error(json.error || 'Échec de synchronisation Google Drive.');
+      }
+      return json;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < maxAttempts && isTransientNetworkError(err)) {
+        await sleep(1500 * attempt);
+        continue;
+      }
+      throw formatDriveError(err);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw formatDriveError(lastErr);
 }
 
 /**
@@ -92,6 +147,7 @@ export async function synchroniserVersGoogleDrive(onProgress = () => {}) {
   }
 
   _syncInProgress = true;
+  const wakeLock = await acquireScreenWakeLock();
   try {
     const [events, photos] = await Promise.all([getAllEvents(), getAllPhotosMeta()]);
 
@@ -113,7 +169,7 @@ export async function synchroniserVersGoogleDrive(onProgress = () => {}) {
         sha256Content: certData.sha256FileContent,
         certificatJson: JSON.stringify(certData.certificat, null, 2),
         hashGlobal
-      });
+      }, 60000, 3);
 
       serverTimestamp = resCsv.serverTimestamp || serverTimestamp;
       folderUrl = resCsv.folderUrl || '';
@@ -138,7 +194,7 @@ export async function synchroniserVersGoogleDrive(onProgress = () => {}) {
         const remote = await postToDriveScript(scriptUrl, {
           action: 'restore_registry',
           token
-        });
+        }, 45000, 2);
         if (Array.isArray(remote.photoFiles)) {
           dejaSurDrive = new Set(remote.photoFiles.map((f) => f.name));
         }
@@ -173,7 +229,7 @@ export async function synchroniserVersGoogleDrive(onProgress = () => {}) {
           sha256: ph.hash || '',
           mimeType: ph.blob.type || 'image/jpeg',
           base64Data: base64
-        }, 60000);
+        }, 90000, 3);
         await putPhoto({
           ...ph,
           synced: true,
@@ -200,6 +256,7 @@ export async function synchroniserVersGoogleDrive(onProgress = () => {}) {
       folderUrl
     };
   } finally {
+    await releaseScreenWakeLock(wakeLock);
     _syncInProgress = false;
   }
 }
@@ -217,52 +274,60 @@ export async function restaurerDepuisGoogleDrive(onProgress = () => {}, inclureP
   const token = (settings.driveSecretToken || '').trim();
   if (!scriptUrl || !token) throw new Error('Configurez d’abord votre lien Google Drive.');
 
-  onProgress('Téléchargement du registre pointage.csv depuis Google Drive...');
-  const res = await postToDriveScript(scriptUrl, {
-    action: 'restore_registry',
-    token
-  });
+  const wakeLock = await acquireScreenWakeLock();
+  try {
+    onProgress('Téléchargement du registre pointage.csv depuis Google Drive...');
+    const res = await postToDriveScript(scriptUrl, {
+      action: 'restore_registry',
+      token
+    }, 60000, 3);
 
-  const importedEvents = parsePointageCsv(res.csvContent || '');
-  if (importedEvents.length > 0) {
-    await putManyEvents(importedEvents.map((e) => ({ ...e, synced: true })));
-  }
+    const importedEvents = parsePointageCsv(res.csvContent || '');
+    if (importedEvents.length > 0) {
+      await putManyEvents(importedEvents.map((e) => ({ ...e, synced: true })));
+    }
 
-  let photosRestaurees = 0;
-  if (inclurePhotos && Array.isArray(res.photoFiles) && res.photoFiles.length > 0) {
-    const existantes = await getPhotoNamesSet();
-    const manquantes = res.photoFiles.filter((f) => !existantes.has(f.name));
+    let photosRestaurees = 0;
+    let photosEchouees = 0;
+    if (inclurePhotos && Array.isArray(res.photoFiles) && res.photoFiles.length > 0) {
+      const existantes = await getPhotoNamesSet();
+      const manquantes = res.photoFiles.filter((f) => !existantes.has(f.name));
 
-    for (let i = 0; i < manquantes.length; i++) {
-      const f = manquantes[i];
-      onProgress(`Restauration photo ${i + 1}/${manquantes.length} (${f.name})...`);
-      try {
-        const dl = await postToDriveScript(scriptUrl, {
-          action: 'download_photo',
-          token,
-          fileId: f.id
-        });
-        if (dl.base64Data) {
-          const blob = base64ToBlob(dl.base64Data, dl.mimeType || 'image/jpeg');
-          await putPhoto({
-            name: f.name,
-            blob,
-            hash: dl.sha256 || '',
-            size: blob.size,
-            synced: true,
-            driveFileId: f.id
-          });
-          photosRestaurees++;
+      for (let i = 0; i < manquantes.length; i++) {
+        const f = manquantes[i];
+        onProgress(`Restauration photo ${i + 1}/${manquantes.length} (${f.name})...`);
+        try {
+          const dl = await postToDriveScript(scriptUrl, {
+            action: 'download_photo',
+            token,
+            fileId: f.id
+          }, 90000, 3);
+          if (dl.base64Data) {
+            const blob = base64ToBlob(dl.base64Data, dl.mimeType || 'image/jpeg');
+            await putPhoto({
+              name: f.name,
+              blob,
+              hash: dl.sha256 || '',
+              size: blob.size,
+              synced: true,
+              driveFileId: f.id
+            });
+            photosRestaurees++;
+          }
+        } catch {
+          // Poursuivre même si une photo individuelle échoue
+          photosEchouees++;
         }
-      } catch {
-        // Poursuivre même si une photo individuelle échoue
       }
     }
-  }
 
-  return {
-    ok: true,
-    eventsRestaures: importedEvents.length,
-    photosRestaurees
-  };
+    return {
+      ok: true,
+      eventsRestaures: importedEvents.length,
+      photosRestaurees,
+      photosEchouees
+    };
+  } finally {
+    await releaseScreenWakeLock(wakeLock);
+  }
 }
