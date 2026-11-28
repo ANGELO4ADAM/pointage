@@ -84,7 +84,8 @@ export async function capturerPhotoNative(source = 'CAMERA') {
       allowEditing: false,
       resultType: CameraResultType.Uri,
       source: source === 'PHOTOS' ? CameraSource.Photos : CameraSource.Camera,
-      correctOrientation: true
+      correctOrientation: true,
+      saveToGallery: source === 'CAMERA'
     });
     if (!photo.webPath) throw new Error('Aucune image capturée.');
     const resp = await fetch(photo.webPath);

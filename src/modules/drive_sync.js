@@ -1,22 +1,40 @@
 /**
  * Moteur de synchronisation bidirectionnelle vers Google Drive (15 Go gratuits)
  * via Google Apps Script (script.google.com — 0 EUR, sans Google Cloud Console).
+ *
+ * Fonctionnalités :
+ * - Fusion bidirectionnelle sécurisée de pointage.csv (aucun écrasement possible)
+ * - Envoi prioritaire immédiat de la photo fraîchement prise + confirmation directe
+ * - Déduplication stricte des fichiers Drive lors des restaurations
+ * - Récupération automatique à la demande depuis Google Drive si une photo ou le registre manque localement
  */
 
 import {
+  findPhotoLocal,
   getAllEvents,
   getAllPhotosMeta,
+  getPhotoNamesSet,
   getSettings,
   putEvent,
   putManyEvents,
-  putPhoto,
-  getPhotoNamesSet
+  putPhoto
 } from './db.js';
 import { genererCertificatScellement } from './audit.js';
-import { parsePointageCsv } from './csv_io.js';
-import { base64ToBlob, blobToBase64, isOnlineNow } from './native.js';
+import { parsePointageCsv, parseTimestampMs } from './csv_io.js';
+import { base64ToBlob, blobToBase64, extraireDateNomFichier, isOnlineNow } from './native.js';
 
 let _syncInProgress = false;
+let _cachedCatalog = null;
+let _cachedCatalogAt = 0;
+const CATALOG_TTL_MS = 180000; // 3 minutes
+
+function inferMimeFromFilename(filename, fallback = 'image/jpeg') {
+  const low = String(filename || '').toLowerCase();
+  if (low.endsWith('.pdf')) return 'application/pdf';
+  if (low.endsWith('.png')) return 'image/png';
+  if (low.endsWith('.webp')) return 'image/webp';
+  return fallback;
+}
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -106,6 +124,97 @@ async function postToDriveScript(scriptUrl, payload, timeoutMs = 45000, maxAttem
 }
 
 /**
+ * Déduplique les fichiers renvoyés par Google Drive en ne gardant qu'une seule entrée
+ * (la plus récente non vide) par nom de fichier.
+ */
+export function deduplicateDrivePhotoFiles(photoFiles) {
+  const byName = new Map();
+  for (const pf of photoFiles || []) {
+    const name = (pf?.name || '').trim();
+    if (!name) continue;
+    const prev = byName.get(name);
+    if (!prev) {
+      byName.set(name, pf);
+    } else {
+      const prevSize = Number(prev.size || 0);
+      const curSize = Number(pf.size || 0);
+      const prevUpd = String(prev.updated || '');
+      const curUpd = String(pf.updated || '');
+      if ((curSize > 0 && prevSize === 0) || (curSize > 0 && curUpd > prevUpd)) {
+        byName.set(name, pf);
+      }
+    }
+  }
+  return [...byName.values()];
+}
+
+/**
+ * Fusionne sans perte les événements locaux et ceux venant de Google Drive.
+ * Retourne { merged, addedFromRemote }.
+ */
+async function mergeAndPersistRemoteCsv(localEvents, remoteCsvText) {
+  const remoteEvents = parsePointageCsv(remoteCsvText || '');
+  const byKey = new Map();
+
+  for (const ev of localEvents) {
+    const key = `${ev.dateHeure}|${ev.action}|${ev.detail}`;
+    byKey.set(key, ev);
+  }
+
+  const toPersist = [];
+  for (const rev of remoteEvents) {
+    const key = `${rev.dateHeure}|${rev.action}|${rev.detail}`;
+    const existing = byKey.get(key);
+    if (!existing) {
+      const imported = { ...rev, synced: true };
+      byKey.set(key, imported);
+      toPersist.push(imported);
+    } else if (!existing.hash && rev.hash) {
+      const updated = { ...existing, hash: rev.hash };
+      byKey.set(key, updated);
+      toPersist.push(updated);
+    }
+  }
+
+  if (toPersist.length > 0) {
+    await putManyEvents(toPersist);
+  }
+
+  const merged = [...byKey.values()].sort(
+    (a, b) => parseTimestampMs(a.dateHeure) - parseTimestampMs(b.dateHeure)
+  );
+  return { merged, addedFromRemote: toPersist.length };
+}
+
+/**
+ * Récupère (avec cache court) le catalogue distant (pointage.csv + liste dédupliquée des photos Drive).
+ */
+async function fetchDriveCatalog(scriptUrl, token, forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && _cachedCatalog && (now - _cachedCatalogAt) < CATALOG_TTL_MS) {
+    return _cachedCatalog;
+  }
+  const remote = await postToDriveScript(scriptUrl, {
+    action: 'restore_registry',
+    token
+  }, 45000, 2);
+
+  const uniquePhotos = deduplicateDrivePhotoFiles(remote.photoFiles || []);
+  _cachedCatalog = {
+    csvContent: remote.csvContent || '',
+    photoFiles: uniquePhotos,
+    serverTimestamp: remote.serverTimestamp || new Date().toISOString()
+  };
+  _cachedCatalogAt = Date.now();
+  return _cachedCatalog;
+}
+
+export function invalidateDriveCatalogCache() {
+  _cachedCatalog = null;
+  _cachedCatalogAt = 0;
+}
+
+/**
  * Teste la connexion avec le script Google Apps Script.
  */
 export async function testerConnexionDrive(scriptUrl, secretToken) {
@@ -119,13 +228,130 @@ export async function testerConnexionDrive(scriptUrl, secretToken) {
 }
 
 /**
- * Synchronise (Push) vers Google Drive de manière fiable et anti-doublon :
- * 1. Verrou strict anti-double-clic (empêche deux synchros simultanées)
- * 2. Envoie D'ABORD pointage.csv + scellement_global.sha256 + certificat_scellement.json (< 1 s)
- * 3. Interroge la liste des photos déjà sur Drive pour ne JAMAIS renvoyer celles déjà présentes
- * 4. Envoie les photos manquantes une par une avec tolérance aux erreurs (1 photo en échec ne bloque jamais la suite)
+ * Synchronisation automatique et silencieuse du registre pointage.csv au démarrage :
+ * si le téléphone manque des lignes (nouvelle installation ou pointage fait ailleurs),
+ * il les récupère directement depuis Google Drive sans jamais écraser les données locales.
  */
-export async function synchroniserVersGoogleDrive(onProgress = () => {}) {
+export async function synchroniserRegistreAutoAuDemarrage() {
+  const online = await isOnlineNow();
+  if (!online) return { ok: false, offline: true, addedFromRemote: 0 };
+
+  const settings = await getSettings();
+  const scriptUrl = (settings.driveScriptUrl || '').trim();
+  const token = (settings.driveSecretToken || '').trim();
+  if (!scriptUrl || !token) return { ok: false, unconfigured: true, addedFromRemote: 0 };
+
+  const [localEvents, catalog] = await Promise.all([
+    getAllEvents(),
+    fetchDriveCatalog(scriptUrl, token, true)
+  ]);
+
+  const { addedFromRemote, merged } = await mergeAndPersistRemoteCsv(localEvents, catalog.csvContent);
+  return {
+    ok: true,
+    addedFromRemote,
+    totalEvents: merged.length,
+    drivePhotoCount: catalog.photoFiles.length
+  };
+}
+
+/**
+ * Recherche une photo localement, et si absente du téléphone, va la chercher
+ * automatiquement en direct sur Google Drive (nom exact OU horodatage EXIF proche ±3 min),
+ * puis la met en cache localement dans IndexedDB.
+ */
+export async function recupererPhotoDepuisDriveSiAbsente(photoName, hash = '', dateHeure = '') {
+  // 1. D'abord vérifier en local (nom exact, SHA-256 ou horodatage EXIF ±3 min)
+  const local = await findPhotoLocal(photoName, hash, dateHeure);
+  if (local?.blob) {
+    return { record: local, source: 'local' };
+  }
+
+  // 2. Sinon, aller chercher automatiquement dans Google Drive si configuré et connecté
+  const online = await isOnlineNow();
+  if (!online) return { record: null, source: 'offline' };
+
+  const settings = await getSettings();
+  const scriptUrl = (settings.driveScriptUrl || '').trim();
+  const token = (settings.driveSecretToken || '').trim();
+  if (!scriptUrl || !token) return { record: null, source: 'unconfigured' };
+
+  try {
+    const catalog = await fetchDriveCatalog(scriptUrl, token, false);
+    const files = catalog.photoFiles || [];
+
+    // 2a. Correspondance par nom exact sur Drive
+    let match = files.find((f) => f.name === photoName);
+
+    // 2b. Sinon correspondance par horodatage EXIF proche (±3 min le même jour)
+    if (!match) {
+      const targetStr = extraireDateNomFichier(photoName) || dateHeure;
+      const targetMs = parseTimestampMs(targetStr);
+      if (targetMs > 0) {
+        const targetDay = new Date(targetMs).toISOString().slice(0, 10);
+        let bestDiff = 180000;
+        for (const f of files) {
+          const fDt = extraireDateNomFichier(f.name);
+          if (!fDt) continue;
+          const fMs = parseTimestampMs(fDt);
+          if (!fMs || new Date(fMs).toISOString().slice(0, 10) !== targetDay) continue;
+          const diff = Math.abs(fMs - targetMs);
+          if (diff <= bestDiff) {
+            bestDiff = diff;
+            match = f;
+          }
+        }
+      }
+    }
+
+    if (!match) {
+      return { record: null, source: 'not_found_on_drive' };
+    }
+
+    const dl = await postToDriveScript(scriptUrl, {
+      action: 'download_photo',
+      token,
+      fileId: match.id
+    }, 60000, 2);
+
+    if (!dl.base64Data) {
+      return { record: null, source: 'empty_drive_data' };
+    }
+
+    const blob = base64ToBlob(dl.base64Data, dl.mimeType || inferMimeFromFilename(match.name));
+    const savedRecord = {
+      name: photoName || match.name,
+      driveName: match.name,
+      blob,
+      hash: dl.sha256 || hash || '',
+      exifDate: extraireDateNomFichier(match.name) || '',
+      size: blob.size,
+      synced: true,
+      driveFileId: match.id
+    };
+    await putPhoto(savedRecord);
+
+    // Si le nom Drive différait de quelques secondes (EXIF), enregistrer aussi sous son nom Drive
+    if (match.name && photoName && match.name !== photoName) {
+      await putPhoto({ ...savedRecord, name: match.name });
+    }
+
+    return { record: savedRecord, source: 'drive' };
+  } catch (err) {
+    return { record: null, source: 'drive_error', error: err.message || String(err) };
+  }
+}
+
+/**
+ * Synchronise (Bidirectionnel + Push) vers Google Drive de manière fiable et anti-doublon :
+ * 1. Verrou strict anti-double-clic
+ * 2. Fusion préalable avec le pointage.csv de Google Drive (zéro perte de données)
+ * 3. Envoi immédiat du registre fusionné pointage.csv + SHA-256 (< 1 s)
+ * 4. Envoi en priorité absolue de la photo qui vient d'être prise (priorityPhotoName), puis des éventuelles autres photos en attente
+ */
+export async function synchroniserVersGoogleDrive(onProgress = () => {}, options = {}) {
+  const { priorityPhotoName = null } = options || {};
+
   if (_syncInProgress) {
     return {
       ok: false,
@@ -149,9 +375,25 @@ export async function synchroniserVersGoogleDrive(onProgress = () => {}) {
   _syncInProgress = true;
   const wakeLock = await acquireScreenWakeLock();
   try {
-    const [events, photos] = await Promise.all([getAllEvents(), getAllPhotosMeta()]);
+    let [events, photos] = await Promise.all([getAllEvents(), getAllPhotosMeta()]);
 
-    // 1. PRIORITÉ ABSOLUE : Scellement SHA-256 et envoi immédiat du registre pointage.csv
+    // 1. Pré-lecture Drive : récupérer le registre distant + la liste dédupliquée des photos déjà sur Drive
+    let dejaSurDrive = new Set();
+    let addedFromRemote = 0;
+    try {
+      onProgress('Vérification et fusion sécurisée avec Google Drive...');
+      const catalog = await fetchDriveCatalog(scriptUrl, token, true);
+      dejaSurDrive = new Set(catalog.photoFiles.map((f) => f.name));
+      if (catalog.csvContent) {
+        const mergedRes = await mergeAndPersistRemoteCsv(events, catalog.csvContent);
+        events = mergedRes.merged;
+        addedFromRemote = mergedRes.addedFromRemote;
+      }
+    } catch {
+      // Si la pré-vérification échoue, le script Drive protège quand même par archive backups_csv et anti-doublon
+    }
+
+    // 2. PRIORITÉ ABSOLUE : Scellement SHA-256 et envoi immédiat du registre pointage.csv fusionné
     let hashGlobal = '';
     let serverTimestamp = new Date().toISOString();
     let folderUrl = '';
@@ -185,27 +427,21 @@ export async function synchroniserVersGoogleDrive(onProgress = () => {}) {
       eventsSynchronises = unsyncedEvents.length;
     }
 
-    // 2. Filtrage intelligent : interroger les photos déjà présentes sur Drive pour éviter tout renvoi inutile
-    const pendingPhotos = photos.filter((p) => !p.synced && p.blob);
-    let dejaSurDrive = new Set();
-    if (pendingPhotos.length > 0) {
-      try {
-        onProgress('Vérification des photos déjà présentes sur Google Drive...');
-        const remote = await postToDriveScript(scriptUrl, {
-          action: 'restore_registry',
-          token
-        }, 45000, 2);
-        if (Array.isArray(remote.photoFiles)) {
-          dejaSurDrive = new Set(remote.photoFiles.map((f) => f.name));
+    // 3. Tri des photos en attente : la photo qui vient d'être prise passe TOUJOURS en n°1, puis les plus récentes d'abord
+    const pendingPhotos = photos
+      .filter((p) => !p.synced && p.blob)
+      .sort((a, b) => {
+        if (priorityPhotoName) {
+          if (a.name === priorityPhotoName) return -1;
+          if (b.name === priorityPhotoName) return 1;
         }
-      } catch {
-        // Si la pré-vérification échoue, le script Drive déduplique aussi côté serveur
-      }
-    }
+        return String(b.name || '').localeCompare(String(a.name || ''));
+      });
 
     let photosEnvoyees = 0;
     let photosDejaPresentes = 0;
     let photosEchouees = 0;
+    let priorityPhotoSynced = !priorityPhotoName;
 
     for (let i = 0; i < pendingPhotos.length; i++) {
       const ph = pendingPhotos[i];
@@ -216,6 +452,7 @@ export async function synchroniserVersGoogleDrive(onProgress = () => {}) {
           driveServerTime: serverTimestamp
         });
         photosDejaPresentes++;
+        if (priorityPhotoName && ph.name === priorityPhotoName) priorityPhotoSynced = true;
         continue;
       }
 
@@ -227,7 +464,7 @@ export async function synchroniserVersGoogleDrive(onProgress = () => {}) {
           token,
           filename: ph.name,
           sha256: ph.hash || '',
-          mimeType: ph.blob.type || 'image/jpeg',
+          mimeType: ph.blob.type || ph.mimeType || inferMimeFromFilename(ph.name),
           base64Data: base64
         }, 90000, 3);
         await putPhoto({
@@ -238,18 +475,23 @@ export async function synchroniserVersGoogleDrive(onProgress = () => {}) {
         });
         dejaSurDrive.add(ph.name);
         photosEnvoyees++;
+        if (priorityPhotoName && ph.name === priorityPhotoName) priorityPhotoSynced = true;
       } catch {
         // Ne jamais bloquer les photos suivantes si une photo échoue ; elle restera en attente
         photosEchouees++;
       }
     }
 
+    invalidateDriveCatalogCache();
+
     return {
       ok: true,
       photosEnvoyees,
       photosDejaPresentes,
       photosEchouees,
+      priorityPhotoSynced,
       eventsSynchronises,
+      addedFromRemote,
       totalEvents: events.length,
       hashGlobal,
       serverTimestamp,
@@ -262,10 +504,10 @@ export async function synchroniserVersGoogleDrive(onProgress = () => {}) {
 }
 
 /**
- * Restaure (Pull) l'intégralité du registre pointage.csv et les photos manquantes depuis Google Drive
- * (idéal lors d'un changement de téléphone).
+ * Restaure (Pull) l'intégralité du registre pointage.csv et les photos uniques manquantes
+ * depuis Google Drive (avec déduplication stricte + rafraîchissement progressif).
  */
-export async function restaurerDepuisGoogleDrive(onProgress = () => {}, inclurePhotos = true) {
+export async function restaurerDepuisGoogleDrive(onProgress = () => {}, inclurePhotos = true, onBatchProgress = null) {
   const online = await isOnlineNow();
   if (!online) throw new Error('Connexion Internet requise pour restaurer depuis Google Drive.');
 
@@ -277,21 +519,22 @@ export async function restaurerDepuisGoogleDrive(onProgress = () => {}, inclureP
   const wakeLock = await acquireScreenWakeLock();
   try {
     onProgress('Téléchargement du registre pointage.csv depuis Google Drive...');
-    const res = await postToDriveScript(scriptUrl, {
-      action: 'restore_registry',
-      token
-    }, 60000, 3);
+    const catalog = await fetchDriveCatalog(scriptUrl, token, true);
+    const localEvents = await getAllEvents();
+    const { merged, addedFromRemote } = await mergeAndPersistRemoteCsv(localEvents, catalog.csvContent);
 
-    const importedEvents = parsePointageCsv(res.csvContent || '');
-    if (importedEvents.length > 0) {
-      await putManyEvents(importedEvents.map((e) => ({ ...e, synced: true })));
+    if (typeof onBatchProgress === 'function') {
+      await onBatchProgress({ phase: 'csv', eventsCount: merged.length });
     }
 
     let photosRestaurees = 0;
     let photosEchouees = 0;
-    if (inclurePhotos && Array.isArray(res.photoFiles) && res.photoFiles.length > 0) {
+    if (inclurePhotos && catalog.photoFiles.length > 0) {
       const existantes = await getPhotoNamesSet();
-      const manquantes = res.photoFiles.filter((f) => !existantes.has(f.name));
+      // Liste strictement dédupliquée + triée des plus récentes aux plus anciennes
+      const manquantes = catalog.photoFiles
+        .filter((f) => !existantes.has(f.name))
+        .sort((a, b) => String(b.name || '').localeCompare(String(a.name || '')));
 
       for (let i = 0; i < manquantes.length; i++) {
         const f = manquantes[i];
@@ -303,19 +546,22 @@ export async function restaurerDepuisGoogleDrive(onProgress = () => {}, inclureP
             fileId: f.id
           }, 90000, 3);
           if (dl.base64Data) {
-            const blob = base64ToBlob(dl.base64Data, dl.mimeType || 'image/jpeg');
+            const blob = base64ToBlob(dl.base64Data, dl.mimeType || inferMimeFromFilename(f.name));
             await putPhoto({
               name: f.name,
               blob,
               hash: dl.sha256 || '',
+              exifDate: extraireDateNomFichier(f.name) || '',
               size: blob.size,
               synced: true,
               driveFileId: f.id
             });
             photosRestaurees++;
+            if (typeof onBatchProgress === 'function' && (photosRestaurees % 5 === 0 || i === manquantes.length - 1)) {
+              await onBatchProgress({ phase: 'photo', photosRestaurees, total: manquantes.length });
+            }
           }
         } catch {
-          // Poursuivre même si une photo individuelle échoue
           photosEchouees++;
         }
       }
@@ -323,7 +569,8 @@ export async function restaurerDepuisGoogleDrive(onProgress = () => {}, inclureP
 
     return {
       ok: true,
-      eventsRestaures: importedEvents.length,
+      eventsRestaures: merged.length,
+      addedFromRemote,
       photosRestaurees,
       photosEchouees
     };

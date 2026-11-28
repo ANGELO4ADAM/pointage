@@ -56,21 +56,30 @@
         </div>
         <div class="hero-statut-text" id="todayStatusLabel">Chargement...</div>
 
-        <!-- Prévisualisation photo attachée -->
+        <!-- Indicateur GPS / Géofencing 200 m -->
+        <div class="gps-strip mt-8" id="gpsLiveBar">
+          <span class="small" id="gpsLiveText">📍 Géofencing : touchez 🔄 pour vérifier la distance au magasin</span>
+          <button type="button" id="btnCheckGpsLive" class="btn btn-sm btn-slate" title="Vérifier ma distance au magasin">🔄</button>
+        </div>
+
+        <!-- Prévisualisation photo ou pièce jointe PDF attachée -->
         <div id="photoPreviewWrap" class="photo-preview hidden">
           <img id="photoPreviewImg" alt="Aperçu preuve" />
+          <div id="photoPreviewPdfBadge" class="pdf-thumb hidden">📄<span>PDF</span></div>
           <div class="photo-preview-meta">
             <div id="photoPreviewInfo" class="small"></div>
             <button type="button" id="btnClearPhoto" class="btn btn-sm btn-danger">Retirer</button>
           </div>
         </div>
 
-        <!-- Sélecteur photo (Caméra / Galerie) -->
-        <div class="row-2 mt-12">
-          <button type="button" id="btnTakePhoto" class="btn btn-slate">📸 Prendre Photo</button>
-          <button type="button" id="btnPickGallery" class="btn btn-slate">🖼️ Galerie</button>
+        <!-- Sélecteur preuve (Caméra / Galerie / PDF & SMS) -->
+        <div class="row-3 mt-12">
+          <button type="button" id="btnTakePhoto" class="btn btn-slate btn-compact">📸 Caméra</button>
+          <button type="button" id="btnPickGallery" class="btn btn-slate btn-compact">🖼️ Galerie</button>
+          <button type="button" id="btnPickAttachment" class="btn btn-slate btn-compact">📎 PDF / SMS</button>
           <input type="file" id="hiddenPhotoInput" accept="image/*" capture="environment" class="hidden" />
           <input type="file" id="hiddenGalleryInput" accept="image/*" class="hidden" />
+          <input type="file" id="hiddenAttachmentInput" accept="application/pdf,image/*,.pdf" class="hidden" />
         </div>
 
         <!-- Bouton principal séquentiel -->
@@ -86,7 +95,7 @@
         <!-- Actions secondaires rapides -->
         <div class="quick-grid mt-12">
           <button type="button" id="btnQuickGps" class="btn btn-outline">📍 GPS Seul</button>
-          <button type="button" id="btnQuickPhoto" class="btn btn-outline">📸 Preuve Photo</button>
+          <button type="button" id="btnQuickPhoto" class="btn btn-outline">📎 Photo / PDF</button>
           <button type="button" id="btnToggleIncident" class="btn btn-outline-danger">⚠️ Incident</button>
           <button type="button" id="btnToggleNote" class="btn btn-outline">📝 Note</button>
         </div>
@@ -94,7 +103,14 @@
         <!-- Formulaire Incident / Note dépliable -->
         <div id="motifDrawer" class="drawer hidden mt-12">
           <div class="drawer-title" id="motifDrawerTitle">Consigner un fait</div>
-          <textarea id="motifInput" rows="3" class="input" placeholder="Décrivez précisément le fait constaté..."></textarea>
+          <div class="repos-chips mt-0" id="motifQuickChips">
+            <button type="button" class="chip" data-motif-prefix="[Capture SMS/WhatsApp] ">📱 SMS / WhatsApp</button>
+            <button type="button" class="chip" data-motif-prefix="[Document PDF / Planning] ">📄 PDF / Planning</button>
+            <button type="button" class="chip" data-motif-prefix="[Pause / Heures Sup] ">⏰ Pause / HS</button>
+            <button type="button" class="chip" data-motif-prefix="[Fait sur site] ">⚠️ Fait terrain</button>
+          </div>
+          <textarea id="motifInput" rows="3" class="input mt-8" placeholder="Décrivez précisément le fait constaté (ou le contexte du SMS/PDF joint)..."></textarea>
+          <button type="button" id="btnMotifAttach" class="btn btn-sm btn-slate btn-block mt-8">📎 Joindre une capture SMS / WhatsApp ou un PDF</button>
           <div class="row-2 mt-8">
             <button type="button" id="btnSubmitMotif" class="btn btn-emerald">🔐 Sceller</button>
             <button type="button" id="btnCancelMotif" class="btn btn-slate">Annuler</button>
@@ -106,7 +122,10 @@
       <div class="card">
         <div class="card-header">
           <h3>📋 Journal d'aujourd'hui</h3>
-          <button type="button" id="btnUndoLast" class="btn btn-sm btn-outline-danger">↩️ Annuler dernier</button>
+          <div class="btn-group-sm">
+            <button type="button" id="btnOpenRegToday" class="btn btn-sm btn-slate">🛠️ Régulariser</button>
+            <button type="button" id="btnUndoLast" class="btn btn-sm btn-outline-danger">↩️ Annuler</button>
+          </div>
         </div>
         <div id="todayEventsList" class="timeline-list"></div>
       </div>
@@ -225,6 +244,59 @@
         <div id="syncStatusBox" class="small muted mt-8"></div>
       </div>
 
+      <!-- Bloc Rappels & Géofencing 200 m -->
+      <div class="card">
+        <div class="card-header">
+          <h3>🔔 Rappels de Pointage & Alerte 200 m</h3>
+          <span class="badge badge-info" id="remindersBadge">--</span>
+        </div>
+        <p class="small muted mt-8">
+          Recevez des rappels automatiques sur votre téléphone (hors jours de repos) et une alerte avant de sceller si vous êtes hors du périmètre du magasin.
+        </p>
+
+        <div class="form-grid mt-12">
+          <label class="toggle-row">
+            <input type="checkbox" id="cfgRappelsActifs" />
+            <span>Activer les rappels automatiques de pointage</span>
+          </label>
+          <div class="row-3">
+            <label class="field">
+              <span>Entrée Matin</span>
+              <input type="time" id="cfgRappelEntree" class="input input-sm" />
+            </label>
+            <label class="field">
+              <span>Pause Midi</span>
+              <input type="time" id="cfgRappelPause" class="input input-sm" />
+            </label>
+            <label class="field">
+              <span>Sortie Soir</span>
+              <input type="time" id="cfgRappelSortie" class="input input-sm" />
+            </label>
+          </div>
+          <label class="toggle-row">
+            <input type="checkbox" id="cfgRappelSortie2" />
+            <span>Relance de sécurité (+20 min si journée non clôturée)</span>
+          </label>
+
+          <hr class="sep" />
+
+          <label class="toggle-row">
+            <input type="checkbox" id="cfgAlerteHorsZone" />
+            <span>Alerte si pointage hors-zone magasin (avant scellement)</span>
+          </label>
+          <label class="field">
+            <span>Rayon de géofencing autorisé (mètres)</span>
+            <input type="number" id="cfgGpsRayon" min="50" max="1000" step="10" class="input" />
+          </label>
+        </div>
+
+        <div class="row-2 mt-12">
+          <button type="button" id="btnSaveComfortCfg" class="btn btn-emerald">💾 Enregistrer</button>
+          <button type="button" id="btnTestReminder" class="btn btn-slate">🔔 Tester notif</button>
+        </div>
+        <div id="remindersStatusBox" class="small muted mt-8"></div>
+      </div>
+
       <!-- Bloc Exports Juridiques Hors-Ligne -->
       <div class="card">
         <h3>📦 Exports Juridiques (Générés sur le Téléphone)</h3>
@@ -285,11 +357,82 @@
       <div id="modalDaySummary" class="kpi-grid mt-12"></div>
       <h4 class="mt-12">Chronologie scellée</h4>
       <div id="modalDayEvents" class="timeline-list mt-8"></div>
-      <h4 class="mt-12">Photos locales associées</h4>
+      <h4 class="mt-12">Photos & Pièces jointes associées</h4>
       <div id="modalDayPhotos" class="photo-grid mt-8"></div>
+      <div class="row-3 mt-12">
+        <button type="button" id="btnModalDayPdf" class="btn btn-primary btn-compact">📄 PDF</button>
+        <button type="button" id="btnModalDayReg" class="btn btn-amber btn-compact">🛠️ Régulariser</button>
+        <button type="button" id="btnModalDayDelete" class="btn btn-outline-danger btn-compact">🗑️ Suppr.</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODALE ALERTE HORS-ZONE 200 M -->
+  <div id="horsZoneModal" class="overlay hidden">
+    <div class="modal-card">
+      <h3>⚠️ Pointage Hors-Zone Magasin</h3>
+      <p class="muted mt-8" id="horsZoneMessage">
+        Vous semblez éloigné du magasin. Pour une force probante maximale (100/100), pointez idéalement dans le rayon autorisé.
+      </p>
+      <div class="sha-box mt-12 small" id="horsZoneStats"></div>
+      <div class="stack-sm mt-12">
+        <button type="button" id="btnHorsZoneRetryGps" class="btn btn-primary btn-block">🔄 Recalculer ma position GPS</button>
+        <button type="button" id="btnHorsZoneForce" class="btn btn-amber btn-block">⚠️ Valider quand même (hors-zone)</button>
+        <button type="button" id="btnHorsZoneCancel" class="btn btn-slate btn-block">Annuler</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODALE RÉGULARISATION D'OUBLI GUIDÉE -->
+  <div id="regularisationModal" class="overlay hidden">
+    <div class="modal-card modal-scroll">
+      <div class="card-header">
+        <h3>🛠️ Régulariser un Oubli</h3>
+        <button type="button" id="btnCloseRegModal" class="btn btn-sm btn-slate">✕</button>
+      </div>
+      <p class="small muted mt-8">
+        Ajoute une ligne horodatée et scellée SHA-256 avec mention transparente <em>« Régularisation manuelle »</em> et votre motif factuel.
+      </p>
+
+      <div id="regWarningBox" class="alert-warn hidden mt-8"></div>
+
+      <div class="form-grid mt-12">
+        <div class="row-2">
+          <label class="field">
+            <span>Date concernée</span>
+            <input type="date" id="regDateInput" class="input" />
+          </label>
+          <label class="field">
+            <span>Heure réelle constatée</span>
+            <input type="time" id="regTimeInput" class="input" />
+          </label>
+        </div>
+
+        <label class="field">
+          <span>Pointage oublié</span>
+          <select id="regActionSelect" class="input">
+            <option value="🟢 Entrée (Matin)">🟢 Entrée (Matin)</option>
+            <option value="🍔 Pause Midi (Départ)">🍔 Pause Midi (Départ)</option>
+            <option value="🍔 Pause Midi (Retour)">🍔 Pause Midi (Retour)</option>
+            <option value="🔴 Sortie (Soir)" selected>🔴 Sortie (Soir)</option>
+          </select>
+        </label>
+
+        <label class="field">
+          <span>Motif factuel de régularisation (obligatoire)</span>
+          <textarea id="regMotifInput" rows="3" class="input" placeholder="Ex : Oubli de pointer la sortie en quittant le magasin à 20h00, départ confirmé par capture / témoin..."></textarea>
+        </label>
+
+        <label class="btn btn-slate btn-block file-btn">
+          📎 Joindre un justificatif optionnel (Photo / SMS / PDF)
+          <input type="file" id="regFileInput" accept="application/pdf,image/*,.pdf" class="hidden" />
+        </label>
+        <div id="regFileInfo" class="small muted hidden"></div>
+      </div>
+
       <div class="row-2 mt-12">
-        <button type="button" id="btnModalDayPdf" class="btn btn-primary">📄 PDF du jour</button>
-        <button type="button" id="btnModalDayDelete" class="btn btn-outline-danger">🗑️ Supprimer jour</button>
+        <button type="button" id="btnSubmitReg" class="btn btn-emerald">🔐 Sceller régularisation</button>
+        <button type="button" id="btnCancelReg" class="btn btn-slate">Annuler</button>
       </div>
     </div>
   </div>
@@ -301,6 +444,7 @@
       <p class="muted mt-8">
         Cette action clôture définitivement votre journée de travail et calcule votre durée nette. Confirmez-vous la fin de service ?
       </p>
+      <div id="confirmSortiePhotoNote" class="small mt-8"></div>
       <div class="row-2 mt-12">
         <button type="button" id="btnConfirmSortieYes" class="btn btn-danger">✅ Oui, clôturer</button>
         <button type="button" id="btnConfirmSortieNo" class="btn btn-slate">Annuler</button>

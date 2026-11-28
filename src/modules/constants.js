@@ -3,7 +3,7 @@
  * Compatibles à 100 % avec le registre pointage.csv existant.
  */
 
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.3.0';
 export const TIMEZONE_PARIS = 'Europe/Paris';
 
 export const SALARIE_NOM = 'Hamid HOUSSAINI';
@@ -25,6 +25,7 @@ export const ACTIONS = {
   SORTIE: '🔴 Sortie (Soir)',
   GPS: '📍 Validation GPS',
   PHOTO: '📸 Dépôt Preuve Photo',
+  PIECE_JOINTE: '📎 Pièce Jointe (SMS/PDF)',
   INCIDENT: '⚠️ INCIDENT',
   OBSERVATION: '📝 OBSERVATION',
   TIMELINE: '🗺️ Preuve Google Timeline'
@@ -45,6 +46,12 @@ export const DEFAULT_SETTINGS = {
   gpsLat: GPS_MAGASIN.lat,
   gpsLon: GPS_MAGASIN.lon,
   gpsRayon: GPS_MAGASIN.rayonMetres,
+  alerteHorsZone: true,
+  rappelsActifs: true,
+  rappelEntreeHeure: '09:05',
+  rappelPauseHeure: '13:00',
+  rappelSortieHeure: '19:50',
+  rappelSortieRappel2: true,
   joursReposHebdo: [0], // 0 = Lundi par défaut
   tauxHoraireBrut: 12.0,
   salaireMensuelBrut: 1820.04,

@@ -18,7 +18,9 @@ import {
 } from './audit.js';
 import { auditerEtChiffrerCreances } from './chiffrage.js';
 import { sha256Bytes } from './crypto.js';
-import { getPhoto, getPhotoNamesSet } from './db.js';
+import { isPdfFilename } from './csv_io.js';
+import { getAllPhotosMeta, getPhotoNamesSet } from './db.js';
+import { recupererPhotoDepuisDriveSiAbsente } from './drive_sync.js';
 import { blobToBase64, partagerOuTelechargerBlob } from './native.js';
 
 function cleanPdfText(str) {
@@ -173,21 +175,46 @@ export async function buildRapportPointagePdfBlob(events, { dateCible = null, in
     const limitPhotos = dateCible ? photoNames : photoNames.slice(0, 20);
     let addedPage = false;
     for (const p of limitPhotos) {
-      const rec = await getPhoto(p.name);
+      const { record: rec } = await recupererPhotoDepuisDriveSiAbsente(p.name, p.hash, p.dateHeure);
       if (!rec?.blob) continue;
+      if (isPdfFilename(p.name) || rec.blob.type === 'application/pdf') {
+        if (!addedPage || y > 245) {
+          doc.addPage();
+          drawHeader(doc, 'ANNEXE DES PREUVES & PIECES JOINTES SCELLEES', 'Cliches et documents originaux conserves avec sceau SHA-256');
+          y = 34;
+          addedPage = true;
+        }
+        doc.setFillColor(254, 242, 242);
+        doc.setDrawColor(248, 113, 113);
+        doc.rect(15, y, 180, 22, 'FD');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8.5);
+        doc.setTextColor(153, 27, 27);
+        doc.text(cleanPdfText(`PIECE JOINTE PDF SCELLEE : ${p.name}`), 18, y + 6.5);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.5);
+        doc.setTextColor(30, 41, 59);
+        doc.text(cleanPdfText(`${p.dateHeure} | ${p.action} | Incluse dans Pieces_Jointes_PDF_SMS/`), 18, y + 12.5);
+        doc.setFont('courier', 'normal');
+        doc.setFontSize(7);
+        doc.text(`SHA-256 : ${p.hash || rec.hash || 'N/A'}`, 18, y + 18);
+        y += 26;
+        continue;
+      }
       if (!addedPage || y > 180) {
         doc.addPage();
-        drawHeader(doc, 'ANNEXE DES PREUVES PHOTOGRAPHIQUES SCELLEES', 'Cliches originaux conserves localement avec sceau SHA-256');
+        drawHeader(doc, 'ANNEXE DES PREUVES & PIECES JOINTES SCELLEES', 'Cliches originaux conserves localement avec sceau SHA-256');
         y = 34;
         addedPage = true;
       }
       try {
         const b64 = await blobToBase64(rec.blob);
-        const dataUrl = `data:${rec.blob.type || 'image/jpeg'};base64,${b64}`;
+        const isPng = rec.blob.type === 'image/png' || /\.png$/i.test(p.name);
+        const dataUrl = `data:${rec.blob.type || (isPng ? 'image/png' : 'image/jpeg')};base64,${b64}`;
         doc.setFillColor(248, 250, 252);
         doc.setDrawColor(203, 213, 225);
         doc.rect(15, y, 180, 92, 'FD');
-        doc.addImage(dataUrl, 'JPEG', 45, y + 3, 120, 72, undefined, 'MEDIUM');
+        doc.addImage(dataUrl, isPng ? 'PNG' : 'JPEG', 45, y + 3, 120, 72, undefined, 'MEDIUM');
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(8);
         doc.setTextColor(15, 23, 42);
@@ -409,6 +436,20 @@ export async function exporterKitAvocatZip(events, settings, onProgress = () => 
 
   const pdfTop3 = await buildTop3PdfBlob(events, settings.joursReposHebdo);
   zip.file('Piece_5_Synthese_Top3_Preuves_Hebdo.pdf', pdfTop3);
+
+  // Inclusion des pièces jointes PDF / captures SMS & incidents dans l'archive Avocat
+  const allAttachments = await getAllPhotosMeta();
+  const incidentAttachmentNames = new Set(
+    events
+      .filter((e) => /INCIDENT|OBSERVATION|PI[ÈE]CE JOINTE/i.test(e.action || '') && e.photoName)
+      .map((e) => e.photoName)
+  );
+  for (const att of allAttachments) {
+    if (!att?.blob || !att?.name) continue;
+    if (isPdfFilename(att.name) || att.name.startsWith('piece_jointe_') || incidentAttachmentNames.has(att.name)) {
+      zip.file(`Pieces_Jointes_PDF_SMS/${att.name}`, att.blob);
+    }
+  }
 
   // Manifeste SHA-256 intégral de l'archive
   onProgress('Calcul du manifeste SHA-256 de l’archive...');

@@ -255,7 +255,87 @@ h4 { font-size: 13px; font-weight: 700; color: #cbd5e1; text-transform: uppercas
 
 /* GRIDS & FORMS */
 .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.row-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .row-token { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.btn-group-sm { display: flex; align-items: center; gap: 6px; }
+.btn-compact { padding: 10px 8px; font-size: 13px; }
+.mt-0 { margin-top: 0 !important; }
+.input-sm { padding: 8px 8px; font-size: 13px; }
+.sep { border: none; border-top: 1px solid var(--border); margin: 4px 0; }
+
+.gps-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+.gps-strip.ok {
+  border-color: rgba(16, 185, 129, 0.5);
+  background: rgba(16, 185, 129, 0.1);
+}
+.gps-strip.warn {
+  border-color: rgba(245, 158, 11, 0.6);
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.pdf-thumb {
+  width: 64px;
+  height: 64px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #b91c1c, #7f1d1d);
+  color: #fff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font-size: 22px;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+.pdf-thumb span { font-size: 10px; letter-spacing: 0.5px; }
+
+.pdf-card-preview {
+  height: 110px;
+  background: linear-gradient(135deg, rgba(185, 28, 28, 0.25), #0f172a);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px;
+  text-align: center;
+}
+.pdf-card-icon { font-size: 32px; line-height: 1; }
+
+.toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--text);
+  font-weight: 600;
+  cursor: pointer;
+}
+.toggle-row input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--emerald);
+  flex-shrink: 0;
+}
+
+.alert-warn {
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  color: #fde68a;
+  padding: 9px 10px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.4;
+}
 .quick-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .stack { display: flex; flex-direction: column; gap: 12px; }
 .stack-sm { display: flex; flex-direction: column; gap: 8px; }

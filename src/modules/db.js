@@ -162,6 +162,66 @@ export async function getPhoto(name) {
   return reqPromise(tx.objectStore('photos').get(name));
 }
 
+export async function getPhotoByHash(hash) {
+  if (!hash) return null;
+  const db = await openDB();
+  const tx = db.transaction('photos', 'readonly');
+  const idx = tx.objectStore('photos').index('by_hash');
+  return reqPromise(idx.get(hash));
+}
+
+function extractTsFromFilenameMs(filename) {
+  if (!filename) return 0;
+  const base = String(filename).split('/').pop();
+  const m1 = base.match(/(\d{4})[-_](\d{2})[-_](\d{2})[-_T\s]+(\d{2})[hH:._-](\d{2})(?:[mM:._-](\d{2}))?/);
+  if (m1) {
+    return Date.UTC(Number(m1[1]), Number(m1[2]) - 1, Number(m1[3]), Number(m1[4]), Number(m1[5]), Number(m1[6] || 0));
+  }
+  const m2 = base.match(/(\d{4})(\d{2})(\d{2})[-_T\s]+(\d{2})(\d{2})(\d{2})/);
+  if (m2) {
+    return Date.UTC(Number(m2[1]), Number(m2[2]) - 1, Number(m2[3]), Number(m2[4]), Number(m2[5]), Number(m2[6]));
+  }
+  return 0;
+}
+
+/**
+ * Recherche intelligente d'une photo en base locale :
+ * 1. Nom exact
+ * 2. Empreinte SHA-256 identique
+ * 3. Correspondance par horodatage proche (±3 min le même jour — rattrape le décalage EXIF/Telegram)
+ */
+export async function findPhotoLocal(name, hash = '', dateHeure = '') {
+  if (name) {
+    const exact = await getPhoto(name);
+    if (exact?.blob) return exact;
+  }
+  if (hash) {
+    const byHash = await getPhotoByHash(hash);
+    if (byHash?.blob) return byHash;
+  }
+
+  const targetMs = extractTsFromFilenameMs(name) || parseTimestampMs(dateHeure);
+  if (!targetMs) return null;
+
+  const all = await getAllPhotosMeta();
+  const targetDay = new Date(targetMs).toISOString().slice(0, 10);
+  let best = null;
+  let bestDiff = 180000; // 3 minutes max
+
+  for (const rec of all) {
+    if (!rec?.blob) continue;
+    const recMs = extractTsFromFilenameMs(rec.name) || parseTimestampMs(rec.exifDate);
+    if (!recMs) continue;
+    if (new Date(recMs).toISOString().slice(0, 10) !== targetDay) continue;
+    const diff = Math.abs(recMs - targetMs);
+    if (diff <= bestDiff) {
+      bestDiff = diff;
+      best = rec;
+    }
+  }
+  return best;
+}
+
 export async function getAllPhotosMeta() {
   const db = await openDB();
   const tx = db.transaction('photos', 'readonly');

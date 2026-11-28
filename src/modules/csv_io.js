@@ -32,13 +32,35 @@ export function parseTimestampMs(tsStr) {
   return 0;
 }
 
+export function isPdfFilename(name) {
+  return /\.pdf$/i.test(String(name || '').trim());
+}
+
+export function sanitizeAttachmentSlug(filename, maxLen = 28) {
+  const base = String(filename || 'document')
+    .replace(/\.[^.]+$/, '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, maxLen);
+  return base || 'document';
+}
+
 export function extractPhotoName(detailStr) {
   const tokens = String(detailStr || '').split(/\s+/);
   for (const raw of tokens) {
-    const clean = raw.replace(/^Fichier:/i, '').replace(/^preuves_photos\//i, '').trim();
+    const clean = raw
+      .replace(/^Fichier:/i, '')
+      .replace(/^Pi[èe]ce:/i, '')
+      .replace(/^preuves_photos\//i, '')
+      .replace(/[,;)]+$/g, '')
+      .trim();
     if (
-      (clean.startsWith('ticket_preuve_') || clean.startsWith('timeline_google_')) &&
-      /\.(jpg|jpeg|png)$/i.test(clean)
+      (clean.startsWith('ticket_preuve_') ||
+        clean.startsWith('timeline_google_') ||
+        clean.startsWith('piece_jointe_')) &&
+      /\.(jpg|jpeg|png|webp|pdf)$/i.test(clean)
     ) {
       return clean;
     }

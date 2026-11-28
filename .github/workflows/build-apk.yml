@@ -47,21 +47,31 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Injecter les permissions Android (Caméra, GPS, Réseau)
+      - name: Copier le plugin natif Android (Rappels Pointage) & injecter permissions
         working-directory: .
         run: |
+          if [ -d "android-native/fr/prudhommes/pointage" ]; then
+            mkdir -p android/app/src/main/java/fr/prudhommes/pointage
+            cp -f android-native/fr/prudhommes/pointage/*.java android/app/src/main/java/fr/prudhommes/pointage/
+          fi
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           for PERM in \
             "android.permission.INTERNET" \
             "android.permission.ACCESS_NETWORK_STATE" \
             "android.permission.ACCESS_COARSE_LOCATION" \
             "android.permission.ACCESS_FINE_LOCATION" \
-            "android.permission.CAMERA"
+            "android.permission.CAMERA" \
+            "android.permission.POST_NOTIFICATIONS" \
+            "android.permission.RECEIVE_BOOT_COMPLETED" \
+            "android.permission.VIBRATE"
           do
             if ! grep -q "$PERM" "$MANIFEST"; then
               sed -i "s|<application|<uses-permission android:name=\"$PERM\" />\n    <application|" "$MANIFEST"
             fi
           done
+          if ! grep -q "ReminderReceiver" "$MANIFEST"; then
+            sed -i 's|</application>|        <receiver android:name=".ReminderReceiver" android:exported="false" />\n        <receiver android:name=".BootReceiver" android:exported="true"><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED" /><action android:name="android.intent.action.MY_PACKAGE_REPLACED" /></intent-filter></receiver>\n    </application>|' "$MANIFEST"
+          fi
 
       - name: Compiler l'APK Android (Debug prêt à installer)
         working-directory: android

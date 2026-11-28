@@ -23,9 +23,10 @@ import {
 import {
   deleteEventById,
   deleteEventsByDate,
+  findPhotoLocal,
   getAllEvents,
+  getAllPhotosMeta,
   getPendingSyncCounts,
-  getPhoto,
   getPhotoNamesSet,
   getSettings,
   hasHashInEvents,
@@ -41,7 +42,19 @@ import {
   obtenirEtatJournee
 } from './modules/audit.js';
 import { auditerEtChiffrerCreances } from './modules/chiffrage.js';
-import { parsePointageCsv, serializePointageCsv } from './modules/csv_io.js';
+import {
+  isPdfFilename,
+  parsePointageCsv,
+  sanitizeAttachmentSlug,
+  serializePointageCsv
+} from './modules/csv_io.js';
+import {
+  buildReminderSchedule,
+  checkReminderPermission,
+  envoyerNotificationTest,
+  reprogrammerRappelsPointage,
+  requestReminderPermission
+} from './modules/reminders.js';
 import {
   capturerPhotoNative,
   extraireDateExifBlob,
@@ -53,7 +66,9 @@ import {
   partagerOuTelechargerBlob
 } from './modules/native.js';
 import {
+  recupererPhotoDepuisDriveSiAbsente,
   restaurerDepuisGoogleDrive,
+  synchroniserRegistreAutoAuDemarrage,
   synchroniserVersGoogleDrive,
   testerConnexionDrive
 } from './modules/drive_sync.js';
@@ -69,11 +84,22 @@ import {
 let currentEvents = [];
 let currentSettings = null;
 let currentPhotoNames = new Set();
-let pendingPhoto = null; // { blob, exifDate, hash, previewUrl }
+let currentPhotoSyncMap = new Map();
+let pendingPhoto = null; // { blob, exifDate, hash, previewUrl, isPdf, originalName, mimeType }
+let pendingHorsZoneAction = null; // { actionLabel, options }
+let regAttachment = null; // { blob, hash, isPdf, originalName, mimeType }
 let activeMotifMode = null; // 'INCIDENT' | 'OBSERVATION'
 let filterTop3Only = false;
 let modalSelectedDate = null;
 let actionLock = false;
+let lastReminderSyncInfo = null;
+
+const SERVICE_ACTIONS = new Set([
+  ACTIONS.ENTREE,
+  ACTIONS.PAUSE_DEPART,
+  ACTIONS.PAUSE_RETOUR,
+  ACTIONS.SORTIE
+]);
 
 const $ = (id) => document.getElementById(id);
 
@@ -86,33 +112,126 @@ function showToast(message, type = 'success', durationMs = 4000) {
   showToast._timer = setTimeout(() => el.classList.add('hidden'), durationMs);
 }
 
+function formatFileSize(bytes) {
+  const n = Number(bytes || 0);
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} Mo`;
+  return `${Math.max(1, Math.round(n / 1024))} Ko`;
+}
+
+function updateGpsLiveStrip(gps) {
+  const bar = $('gpsLiveBar');
+  const txt = $('gpsLiveText');
+  if (!bar || !txt || !currentSettings) return;
+  if (!gps) {
+    bar.className = 'gps-strip mt-8';
+    txt.textContent = '📍 GPS indisponible ou en attente — touchez 🔄 pour vérifier la distance';
+    return;
+  }
+  const distM = calculerDistanceMetres(gps.lat, gps.lon, currentSettings.gpsLat, currentSettings.gpsLon);
+  const rayon = Number(currentSettings.gpsRayon) || 200;
+  const surSite = distM <= rayon;
+  bar.className = `gps-strip mt-8 ${surSite ? 'ok' : 'warn'}`;
+  txt.textContent = surSite
+    ? `✅ Sur site : ${distM} m du magasin (limite ${rayon} m • ±${gps.accuracy || 0} m)`
+    : `⚠️ Hors zone : ${distM} m du magasin (limite ${rayon} m • ±${gps.accuracy || 0} m)`;
+}
+
+async function checkGpsLive(silent = false) {
+  const txt = $('gpsLiveText');
+  if (!silent && txt) txt.textContent = '⏳ Vérification de votre position GPS...';
+  const gps = await obtenirPositionGPS(silent ? 6000 : 9000);
+  updateGpsLiveStrip(gps);
+  if (!silent && !gps) {
+    showToast('Impossible de capter le GPS. Vérifiez que la localisation est activée.', 'error');
+  }
+  return gps;
+}
+
 function setPendingPhoto(photoObj) {
   if (pendingPhoto?.previewUrl) {
     URL.revokeObjectURL(pendingPhoto.previewUrl);
   }
   pendingPhoto = photoObj;
   const wrap = $('photoPreviewWrap');
+  const imgEl = $('photoPreviewImg');
+  const pdfEl = $('photoPreviewPdfBadge');
   if (!photoObj) {
     wrap.classList.add('hidden');
     return;
   }
-  $('photoPreviewImg').src = photoObj.previewUrl;
-  $('photoPreviewInfo').innerHTML = `<strong>Photo prête</strong><br>SHA-256 : <code>${photoObj.hash.slice(0, 14)}...</code>${photoObj.exifDate ? `<br>EXIF : ${photoObj.exifDate}` : ''}`;
+  if (photoObj.isPdf) {
+    imgEl.classList.add('hidden');
+    pdfEl.classList.remove('hidden');
+    $('photoPreviewInfo').innerHTML = `<strong>📄 PDF prêt : ${photoObj.originalName || 'document.pdf'}</strong><br>${formatFileSize(photoObj.blob.size)} • SHA-256 : <code>${photoObj.hash.slice(0, 14)}...</code>`;
+  } else {
+    pdfEl.classList.add('hidden');
+    imgEl.classList.remove('hidden');
+    imgEl.src = photoObj.previewUrl;
+    $('photoPreviewInfo').innerHTML = `<strong>📸 Image prête</strong><br>SHA-256 : <code>${photoObj.hash.slice(0, 14)}...</code>${photoObj.exifDate ? `<br>EXIF : ${photoObj.exifDate}` : ''}`;
+  }
   wrap.classList.remove('hidden');
 }
 
-async function preparePhotoFromBlob(blob) {
+async function preparePhotoFromBlob(blob, originalName = '') {
+  const fname = originalName || blob.name || '';
+  const mime = blob.type || (isPdfFilename(fname) ? 'application/pdf' : 'image/jpeg');
+  const isPdf = mime === 'application/pdf' || isPdfFilename(fname);
   const hash = await sha256Blob(blob);
-  const exifDate = await extraireDateExifBlob(blob);
-  const previewUrl = URL.createObjectURL(blob);
-  setPendingPhoto({ blob, hash, exifDate, previewUrl });
+  const exifDate = isPdf ? null : await extraireDateExifBlob(blob);
+  const previewUrl = isPdf ? null : URL.createObjectURL(blob);
+  setPendingPhoto({ blob, hash, exifDate, previewUrl, isPdf, originalName: fname, mimeType: mime });
+}
+
+function buildAttachmentFilename(horodatage, attachment) {
+  const [dPart, tPart] = horodatage.split(' ');
+  const [hh, mm, ss] = tPart.split(':');
+  if (attachment.isPdf) {
+    const slug = sanitizeAttachmentSlug(attachment.originalName || 'document');
+    return `piece_jointe_${dPart}_${hh}h${mm}m${ss}s_${slug}.pdf`;
+  }
+  const isPng = attachment.mimeType === 'image/png' || /\.png$/i.test(attachment.originalName || '');
+  return `ticket_preuve_${dPart}_${hh}h${mm}m${ss}s.${isPng ? 'png' : 'jpg'}`;
+}
+
+function triggerDriveSyncAfterWrite(nomPiece) {
+  if (!currentSettings.autoSyncDrive || !currentSettings.driveScriptUrl || !currentSettings.driveSecretToken) {
+    return;
+  }
+  showToast(
+    nomPiece ? '☁️ Transfert de la pièce et du pointage vers Google Drive...' : '☁️ Transfert du pointage vers Google Drive...',
+    'info',
+    12000
+  );
+  synchroniserVersGoogleDrive((msg) => {
+    if ($('syncStatusBox')) $('syncStatusBox').textContent = `⏳ ${msg}`;
+  }, { priorityPhotoName: nomPiece || null }).then(async (res) => {
+    await refreshAll();
+    if (res.ok) {
+      if (nomPiece && res.priorityPhotoSynced) {
+        showToast('✅ Pièce justificative et pointage transférés sur Google Drive !', 'success', 5000);
+      } else if (nomPiece && !res.priorityPhotoSynced) {
+        showToast('⚠️ Pointage envoyé sur Drive, pièce restée en attente (réessai auto).', 'error', 6000);
+      } else {
+        showToast('✅ Pointage transféré sur Google Drive !', 'success', 4000);
+      }
+    } else if (res.offline) {
+      showToast('📴 Hors-ligne : conservé en local, transfert Drive automatique dès reconnexion.', 'info', 5000);
+    } else if (!res.busy) {
+      showToast(`⚠️ Non transféré sur Drive : ${res.message}`, 'error', 6000);
+    }
+  }).catch((err) => {
+    showToast(`⚠️ Échec transfert Google Drive (conservé en local) : ${err.message || err}`, 'error', 6000);
+  });
 }
 
 // --- ENREGISTREMENT & SCELLEMENT D'UN POINTAGE ---
-async function enregistrerPointage(actionLabel, { motif = '', requirePhoto = false, forceGps = true } = {}) {
+async function enregistrerPointage(
+  actionLabel,
+  { motif = '', requirePhoto = false, forceGps = true, bypassHorsZone = false, prefetchedGps = null } = {}
+) {
   if (actionLock) return;
   if (requirePhoto && !pendingPhoto) {
-    showToast('Veuillez d’abord prendre ou choisir une photo justificative.', 'error');
+    showToast('Veuillez d’abord prendre une photo ou choisir une capture / un PDF justificatif.', 'error');
     return;
   }
 
@@ -120,24 +239,62 @@ async function enregistrerPointage(actionLabel, { motif = '', requirePhoto = fal
   try {
     showToast('⏳ Géolocalisation & scellement SHA-256...', 'info', 8000);
 
-    // 1. Horodatage (EXIF photo si présent lors d'une photo seule, sinon heure Paris courante)
-    const nowStr = nowParisISO();
-    const horodatage = nowStr;
+    // 1. Géolocalisation & Alerte proactive Hors-Zone (avant création d'enregistrement)
+    let gpsSegment = '';
+    const rayon = Number(currentSettings.gpsRayon) || 200;
+    if (forceGps) {
+      const gps = prefetchedGps || await obtenirPositionGPS(7000);
+      if (gps) {
+        updateGpsLiveStrip(gps);
+        const distM = calculerDistanceMetres(
+          gps.lat,
+          gps.lon,
+          currentSettings.gpsLat,
+          currentSettings.gpsLon
+        );
+        const surSite = distM <= rayon;
+
+        if (!surSite && !bypassHorsZone && currentSettings.alerteHorsZone !== false && SERVICE_ACTIONS.has(actionLabel)) {
+          pendingHorsZoneAction = {
+            actionLabel,
+            options: { motif, requirePhoto, forceGps, prefetchedGps: gps }
+          };
+          $('horsZoneMessage').textContent =
+            `Vous êtes actuellement à ${distM.toLocaleString('fr-FR')} m du magasin (limite configurée : ${rayon} m). ` +
+            `Pour une preuve optimale devant les Prud’hommes, pointez idéalement sur site.`;
+          $('horsZoneStats').innerHTML =
+            `Action : <strong>${actionLabel}</strong><br>` +
+            `Distance mesurée : <strong>${distM.toLocaleString('fr-FR')} m</strong> (précision GPS : ±${gps.accuracy || 0} m)<br>` +
+            `Position : <code>${gps.lat.toFixed(6)}, ${gps.lon.toFixed(6)}</code>`;
+          $('horsZoneModal').classList.remove('hidden');
+          return;
+        }
+
+        const statutSite = surSite
+          ? '✅ PRÉSENCE VALIDÉE SUR SITE'
+          : (actionLabel === ACTIONS.GPS ? '❌ HORS SITE' : '📍 Position GPS');
+        gpsSegment = `${statutSite} (${distM}m) - Lat: ${gps.lat.toFixed(6)}, Lon: ${gps.lon.toFixed(6)}`;
+      } else if (actionLabel === ACTIONS.GPS) {
+        showToast('Impossible de capter le GPS. Activez la localisation sur votre téléphone.', 'error');
+        return;
+      }
+    }
+
+    // 2. Horodatage courant Europe/Paris
+    const horodatage = nowParisISO();
     const dateJour = horodatage.slice(0, 10);
 
-    // 2. Anti-doublon photo SHA-256
+    // 3. Anti-doublon pièce jointe SHA-256
     let nomPhoto = '';
     let hashPhoto = '';
     if (pendingPhoto) {
       const isDup = await hasHashInEvents(pendingPhoto.hash);
       if (isDup) {
-        showToast('⚠️ Doublon détecté : cette photo est déjà scellée dans le registre.', 'error');
+        showToast('⚠️ Doublon détecté : cette pièce justificative est déjà scellée dans le registre.', 'error');
         setPendingPhoto(null);
         return;
       }
-      const [dPart, tPart] = horodatage.split(' ');
-      const [hh, mm, ss] = tPart.split(':');
-      nomPhoto = `ticket_preuve_${dPart}_${hh}h${mm}m${ss}s.jpg`;
+      nomPhoto = buildAttachmentFilename(horodatage, pendingPhoto);
       hashPhoto = pendingPhoto.hash;
 
       await putPhoto({
@@ -147,30 +304,11 @@ async function enregistrerPointage(actionLabel, { motif = '', requirePhoto = fal
         date: dateJour,
         exifDate: pendingPhoto.exifDate || '',
         size: pendingPhoto.blob.size,
+        mimeType: pendingPhoto.mimeType || pendingPhoto.blob.type || 'image/jpeg',
+        kind: pendingPhoto.isPdf ? 'pdf' : 'image',
+        originalName: pendingPhoto.originalName || nomPhoto,
         synced: false
       });
-    }
-
-    // 3. Géolocalisation & Géofencing Haversine (200 m)
-    let gpsSegment = '';
-    if (forceGps) {
-      const gps = await obtenirPositionGPS(7000);
-      if (gps) {
-        const distM = calculerDistanceMetres(
-          gps.lat,
-          gps.lon,
-          currentSettings.gpsLat,
-          currentSettings.gpsLon
-        );
-        const surSite = distM <= currentSettings.gpsRayon;
-        const statutSite = surSite
-          ? '✅ PRÉSENCE VALIDÉE SUR SITE'
-          : (actionLabel === ACTIONS.GPS ? '❌ HORS SITE' : '📍 Position GPS');
-        gpsSegment = `${statutSite} (${distM}m) - Lat: ${gps.lat.toFixed(6)}, Lon: ${gps.lon.toFixed(6)}`;
-      } else if (actionLabel === ACTIONS.GPS) {
-        showToast('Impossible de capter le GPS. Activez la localisation sur votre téléphone.', 'error');
-        return;
-      }
     }
 
     // 4. Construction du détail compatible pointage.csv
@@ -194,13 +332,14 @@ async function enregistrerPointage(actionLabel, { motif = '', requirePhoto = fal
     } else {
       const parts = [];
       if (nomPhoto) parts.push(nomPhoto);
+      if (motifClean) parts.push(motifClean);
       if (gpsSegment) parts.push(gpsSegment);
       if (parts.length === 0) parts.push('Pointage Mobile Autonome');
       parts.push(userTag);
       detail = parts.join(' - ');
     }
 
-    // 5. Calcul SHA-256 (empreinte photo ou texte) + chaînage cryptographique
+    // 5. Calcul SHA-256 (empreinte pièce ou texte) + chaînage cryptographique
     const prevHash = currentEvents.length > 0 ? currentEvents[currentEvents.length - 1].hash : 'GENESIS';
     let hashPreuve = hashPhoto;
     if (!hashPreuve || actionLabel === ACTIONS.INCIDENT || actionLabel === ACTIONS.OBSERVATION) {
@@ -230,15 +369,8 @@ async function enregistrerPointage(actionLabel, { motif = '', requirePhoto = fal
     await refreshAll();
     showToast(`✅ ${actionLabel} scellé à ${horodatage.slice(11)} !`, 'success');
 
-    // 6. Auto-synchronisation silencieuse vers Google Drive si configuré et en ligne
-    if (currentSettings.autoSyncDrive && currentSettings.driveScriptUrl && currentSettings.driveSecretToken) {
-      synchroniserVersGoogleDrive().then(async (res) => {
-        if (res.ok) {
-          await refreshAll();
-          showToast('☁️ Synchronisé sur votre Google Drive !', 'success', 2500);
-        }
-      }).catch(() => {});
-    }
+    // 6. Auto-synchronisation immédiate vers Google Drive
+    triggerDriveSyncAfterWrite(nomPhoto);
   } catch (err) {
     showToast(`Erreur : ${err.message || err}`, 'error', 5000);
   } finally {
@@ -246,18 +378,146 @@ async function enregistrerPointage(actionLabel, { motif = '', requirePhoto = fal
   }
 }
 
+// --- RÉGULARISATION D'OUBLI GUIDÉE ---
+const DEFAULT_TIME_BY_ACTION = {
+  [ACTIONS.ENTREE]: '09:00',
+  [ACTIONS.PAUSE_DEPART]: '12:30',
+  [ACTIONS.PAUSE_RETOUR]: '13:30',
+  [ACTIONS.SORTIE]: '20:00'
+};
+
+function updateRegWarning() {
+  const box = $('regWarningBox');
+  if (!box) return;
+  const dateStr = $('regDateInput').value;
+  const act = $('regActionSelect').value;
+  if (!dateStr || !act) {
+    box.classList.add('hidden');
+    return;
+  }
+  const dayEvents = currentEvents.filter((e) => e.date === dateStr);
+  const sameAction = dayEvents.find((e) => e.action === act);
+  if (sameAction) {
+    box.textContent = `⚠️ Un pointage "${act}" existe déjà le ${dateStr} à ${sameAction.dateHeure.slice(11)}. Vérifiez avant d'ajouter pour éviter un doublon.`;
+    box.classList.remove('hidden');
+  } else {
+    box.classList.add('hidden');
+  }
+}
+
+function openRegularisationModal(dateStr = todayParisDate(), suggestedAction = ACTIONS.SORTIE) {
+  regAttachment = null;
+  $('regDateInput').value = dateStr || todayParisDate();
+  $('regActionSelect').value = suggestedAction || ACTIONS.SORTIE;
+  $('regTimeInput').value = DEFAULT_TIME_BY_ACTION[suggestedAction] || '20:00';
+  $('regMotifInput').value = '';
+  $('regFileInput').value = '';
+  $('regFileInfo').classList.add('hidden');
+  $('regFileInfo').textContent = '';
+  updateRegWarning();
+  $('regularisationModal').classList.remove('hidden');
+}
+
+async function soumettreRegularisation() {
+  const dateStr = $('regDateInput').value.trim();
+  const timeStr = $('regTimeInput').value.trim();
+  const actionLabel = $('regActionSelect').value;
+  const motif = $('regMotifInput').value.trim();
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    showToast('Veuillez sélectionner une date valide.', 'error');
+    return;
+  }
+  if (!/^\d{2}:\d{2}$/.test(timeStr)) {
+    showToast('Veuillez saisir une heure réelle valide (HH:MM).', 'error');
+    return;
+  }
+  if (motif.length < 4) {
+    showToast('Veuillez indiquer un motif factuel de régularisation.', 'error');
+    return;
+  }
+
+  const horodatage = `${dateStr} ${timeStr}:00`;
+  const saisieAt = nowParisISO().slice(0, 16);
+  const motifClean = motif.replace(/;/g, ',').replace(/\r?\n/g, ' ').trim();
+  const userTag = `Utilisateur: ${currentSettings.salarieNom || SALARIE_NOM} (ID: ${SALARIE_ID} - Android)`;
+
+  let nomPiece = '';
+  let hashPiece = '';
+  if (regAttachment) {
+    const isDup = await hasHashInEvents(regAttachment.hash);
+    if (isDup) {
+      showToast('⚠️ Ce fichier justificatif est déjà scellé dans le registre.', 'error');
+      return;
+    }
+    nomPiece = buildAttachmentFilename(horodatage, regAttachment);
+    hashPiece = regAttachment.hash;
+    await putPhoto({
+      name: nomPiece,
+      blob: regAttachment.blob,
+      hash: hashPiece,
+      date: dateStr,
+      exifDate: '',
+      size: regAttachment.blob.size,
+      mimeType: regAttachment.mimeType,
+      kind: regAttachment.isPdf ? 'pdf' : 'image',
+      originalName: regAttachment.originalName || nomPiece,
+      synced: false
+    });
+  }
+
+  const parts = [];
+  if (nomPiece) parts.push(`Fichier: ${nomPiece}`);
+  parts.push(`Régularisation manuelle (saisie le ${saisieAt})`);
+  parts.push(`Motif: ${motifClean}`);
+  parts.push(userTag);
+  const detail = parts.join(' - ');
+
+  const prevHash = currentEvents.length > 0 ? currentEvents[currentEvents.length - 1].hash : 'GENESIS';
+  const hashPreuve = await sha256Text(`${horodatage}|${actionLabel}|${detail}|${hashPiece}`);
+  const chainHash = await calculerHashChaine(prevHash, horodatage, actionLabel, detail, hashPreuve);
+
+  await putEvent({
+    id: `${horodatage}__${actionLabel}__${hashPreuve.slice(0, 12)}`,
+    dateHeure: horodatage,
+    date: dateStr,
+    action: actionLabel,
+    detail,
+    hash: hashPreuve,
+    chainHash,
+    photoName: nomPiece || null,
+    synced: false,
+    source: 'android_regularisation'
+  });
+
+  regAttachment = null;
+  $('regularisationModal').classList.add('hidden');
+  await refreshAll();
+  if (!$('dayModal').classList.contains('hidden') && modalSelectedDate === dateStr) {
+    await openDayModal(dateStr);
+  }
+  showToast(`✅ Régularisation ${actionLabel} (${dateStr} à ${timeStr}) scellée SHA-256 !`, 'success', 4500);
+  triggerDriveSyncAfterWrite(nomPiece);
+}
+
 // --- RAFRAÎCHISSEMENT DE TOUTE L'INTERFACE ---
 async function refreshAll() {
-  [currentEvents, currentSettings, currentPhotoNames] = await Promise.all([
+  const [events, settings, photoNames, photosMeta] = await Promise.all([
     getAllEvents(),
     getSettings(),
-    getPhotoNamesSet()
+    getPhotoNamesSet(),
+    getAllPhotosMeta()
   ]);
+  currentEvents = events;
+  currentSettings = settings;
+  currentPhotoNames = photoNames;
+  currentPhotoSyncMap = new Map(photosMeta.map((p) => [p.name, Boolean(p.synced)]));
 
   await renderSyncHeader();
   renderPointerTab();
   renderAgendaTab();
   renderChiffrageTab();
+  lastReminderSyncInfo = await reprogrammerRappelsPointage(currentEvents, currentSettings);
   await renderSyncTab();
 }
 
@@ -338,7 +598,9 @@ function renderPointerTab() {
               <button type="button" class="btn btn-sm btn-emerald" data-fix-id="${a.eventId}" data-fix-action="${a.actionProposee}">
                 ⚡ Reclasser en ${a.actionProposee}
               </button>
-              ${a.peutSupprimer ? `<button type="button" class="btn btn-sm btn-outline-danger" data-del-id="${a.eventId}">🗑️ Supprimer doublon</button>` : '<span></span>'}
+              ${a.peutSupprimer
+                ? `<button type="button" class="btn btn-sm btn-outline-danger" data-del-id="${a.eventId}">🗑️ Supprimer doublon</button>`
+                : `<button type="button" class="btn btn-sm btn-amber" data-reg-date="${a.date}" data-reg-action="${a.actionProposee}">🛠️ Saisir heure réelle</button>`}
             </div>
           </div>
         `).join('')}
@@ -361,6 +623,11 @@ function renderPointerTab() {
         showToast('🗑️ Doublon supprimé et registre rescellé.', 'success');
       });
     });
+    anoBox.querySelectorAll('[data-reg-date]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        openRegularisationModal(btn.dataset.regDate, btn.dataset.regAction || ACTIONS.SORTIE);
+      });
+    });
   }
 
   // Liste du jour
@@ -369,17 +636,30 @@ function renderPointerTab() {
   if (todayEvs.length === 0) {
     listEl.innerHTML = '<div class="small muted text-center">Aucun pointage enregistré aujourd’hui.</div>';
   } else {
-    listEl.innerHTML = [...todayEvs].reverse().map((ev) => `
+    listEl.innerHTML = [...todayEvs].reverse().map((ev) => {
+      const hasPhoto = Boolean(ev.photoName);
+      const photoSynced = !hasPhoto || currentPhotoSyncMap.get(ev.photoName) !== false;
+      let badgeCls = 'badge-warn';
+      let badgeTxt = '📱 En attente Drive';
+      if (ev.synced && photoSynced) {
+        badgeCls = 'badge-ok';
+        badgeTxt = hasPhoto ? '☁️ Photo sur Drive' : '☁️ Sur Drive';
+      } else if (ev.synced && !photoSynced) {
+        badgeCls = 'badge-warn';
+        badgeTxt = '⏳ Photo à envoyer';
+      }
+      return `
       <div class="timeline-item">
         <div class="timeline-top">
           <span class="timeline-hour">${ev.dateHeure.slice(11)}</span>
           <span class="timeline-action">${ev.action}</span>
-          <span class="badge ${ev.synced ? 'badge-ok' : 'badge-warn'}">${ev.synced ? '☁️' : '📱 Local'}</span>
+          <span class="badge ${badgeCls}">${badgeTxt}</span>
         </div>
         <div class="timeline-detail">${ev.detail}</div>
         <div class="timeline-hash">🔐 ${ev.hash ? ev.hash.slice(0, 28) + '...' : 'N/A'}</div>
       </div>
-    `).join('');
+    `;
+    }).join('');
   }
 }
 
@@ -478,20 +758,60 @@ async function openDayModal(dateStr) {
 
   const photosBox = $('modalDayPhotos');
   photosBox.innerHTML = '';
+  const hasDriveCfg = Boolean(currentSettings?.driveScriptUrl && currentSettings?.driveSecretToken);
+
+  const renderAttachmentCard = (card, ph, rec, fromDrive = false) => {
+    const isPdf = isPdfFilename(ph.nom) || rec.blob.type === 'application/pdf';
+    if (isPdf) {
+      card.innerHTML = `
+        <div class="pdf-card-preview">
+          <div class="pdf-card-icon">📄</div>
+          <button type="button" class="btn btn-sm btn-primary" data-open-pdf>Ouvrir / Partager</button>
+        </div>
+        <div class="photo-card-cap">${fromDrive ? '☁️ ' : ''}${ph.nom}<br>🔐 ${(ph.hash || '').slice(0, 14)}...</div>
+      `;
+      card.querySelector('[data-open-pdf]')?.addEventListener('click', () => {
+        partagerOuTelechargerBlob(rec.blob, ph.nom, 'application/pdf');
+      });
+    } else {
+      const url = URL.createObjectURL(rec.blob);
+      card.innerHTML = `<img src="${url}" alt="${ph.nom}" /><div class="photo-card-cap">${fromDrive ? '☁️ ' : ''}${ph.nom}<br>🔐 ${(ph.hash || '').slice(0, 14)}...</div>`;
+    }
+  };
+
   if (j.photos.length === 0) {
-    photosBox.innerHTML = '<div class="small muted">Aucune photo associée.</div>';
+    photosBox.innerHTML = '<div class="small muted">Aucune photo ou pièce jointe associée.</div>';
   } else {
     for (const ph of j.photos) {
-      const rec = await getPhoto(ph.nom);
+      const evDateHeure = `${dateStr} ${ph.heure || '12:00:00'}`;
+      const rec = await findPhotoLocal(ph.nom, ph.hash, evDateHeure);
       const card = document.createElement('div');
       card.className = 'photo-card';
+
       if (rec?.blob) {
-        const url = URL.createObjectURL(rec.blob);
-        card.innerHTML = `<img src="${url}" alt="${ph.nom}" /><div class="photo-card-cap">${ph.nom}<br>🔐 ${(ph.hash || '').slice(0, 14)}...</div>`;
+        renderAttachmentCard(card, ph, rec, false);
+        photosBox.appendChild(card);
+      } else if (hasDriveCfg) {
+        card.innerHTML = `<div class="photo-card-cap">☁️ <strong>${ph.nom}</strong><br><em>Recherche automatique sur Google Drive...</em></div>`;
+        photosBox.appendChild(card);
+
+        // Récupération automatique à la demande depuis Google Drive (et mise en cache locale)
+        recupererPhotoDepuisDriveSiAbsente(ph.nom, ph.hash, evDateHeure).then((res) => {
+          if (res?.record?.blob) {
+            renderAttachmentCard(card, ph, res.record, true);
+            currentPhotoNames.add(ph.nom);
+          } else if (res?.source === 'offline') {
+            card.innerHTML = `<div class="photo-card-cap">📴 ${ph.nom}<br><em>Hors-ligne — connectez-vous pour charger cette pièce depuis Google Drive.</em></div>`;
+          } else {
+            card.innerHTML = `<div class="photo-card-cap">📎 ${ph.nom}<br><em>Non trouvée localement ni sur Google Drive.</em></div>`;
+          }
+        }).catch(() => {
+          card.innerHTML = `<div class="photo-card-cap">📎 ${ph.nom}<br><em>Erreur de chargement depuis Google Drive.</em></div>`;
+        });
       } else {
-        card.innerHTML = `<div class="photo-card-cap">📷 ${ph.nom}<br><em>(Non présente localement — importez le dossier photos ou restaurez depuis Drive)</em></div>`;
+        card.innerHTML = `<div class="photo-card-cap">📎 ${ph.nom}<br><em>(Configurez Google Drive dans Drive & PDF pour charger automatiquement vos pièces)</em></div>`;
+        photosBox.appendChild(card);
       }
-      photosBox.appendChild(card);
     }
   }
 
@@ -527,6 +847,38 @@ async function renderSyncTab() {
   $('driveUrlInput').value = currentSettings.driveScriptUrl || '';
   $('driveTokenInput').value = currentSettings.driveSecretToken || '';
   $('btnDisablePin').classList.toggle('hidden', !currentSettings.pinHash);
+
+  // Réglages Rappels & Géofencing 200 m
+  $('cfgRappelsActifs').checked = currentSettings.rappelsActifs !== false;
+  $('cfgRappelEntree').value = currentSettings.rappelEntreeHeure || '09:05';
+  $('cfgRappelPause').value = currentSettings.rappelPauseHeure || '13:00';
+  $('cfgRappelSortie').value = currentSettings.rappelSortieHeure || '19:50';
+  $('cfgRappelSortie2').checked = currentSettings.rappelSortieRappel2 !== false;
+  $('cfgAlerteHorsZone').checked = currentSettings.alerteHorsZone !== false;
+  $('cfgGpsRayon').value = String(Number(currentSettings.gpsRayon) || 200);
+
+  const upcoming = buildReminderSchedule(currentEvents, currentSettings);
+  const permOk = await checkReminderPermission();
+  const badge = $('remindersBadge');
+  const statusBox = $('remindersStatusBox');
+  if (!currentSettings.rappelsActifs) {
+    badge.textContent = 'Désactivés';
+    badge.className = 'badge';
+    statusBox.textContent = 'Rappels désactivés. L’alerte hors-zone reste pilotée séparément.';
+  } else if (lastReminderSyncInfo?.permissionDenied || (!permOk && isNativePlatform())) {
+    badge.textContent = 'Autorisation requise';
+    badge.className = 'badge badge-warn';
+    statusBox.textContent = '⚠️ Cliquez sur "💾 Enregistrer" ou "🔔 Tester notif" pour autoriser les notifications Android.';
+  } else if (upcoming.length > 0) {
+    const next = upcoming[0];
+    badge.textContent = `${upcoming.length} programmés`;
+    badge.className = 'badge badge-ok';
+    statusBox.textContent = `✅ Prochain rappel : ${next.title} le ${next.date} à ${next.heure} (jours de repos exclus).`;
+  } else {
+    badge.textContent = 'Actifs';
+    badge.className = 'badge badge-ok';
+    statusBox.textContent = '✅ Aucun rappel en attente dans l’immédiat.';
+  }
 
   const { hashGlobal } = await genererCertificatScellement(currentEvents);
   $('globalShaDisplay').textContent = hashGlobal;
@@ -573,26 +925,158 @@ function bindEvents() {
 
   const handleFileInput = async (e) => {
     const file = e.target.files?.[0];
-    if (file) await preparePhotoFromBlob(file);
+    if (file) await preparePhotoFromBlob(file, file.name);
     e.target.value = '';
   };
   $('hiddenPhotoInput').addEventListener('change', handleFileInput);
   $('hiddenGalleryInput').addEventListener('change', handleFileInput);
+  $('hiddenAttachmentInput').addEventListener('change', handleFileInput);
+  $('btnPickAttachment').addEventListener('click', () => $('hiddenAttachmentInput').click());
+  $('btnMotifAttach').addEventListener('click', () => $('hiddenAttachmentInput').click());
   $('btnClearPhoto').addEventListener('click', () => setPendingPhoto(null));
+  $('btnCheckGpsLive').addEventListener('click', () => checkGpsLive(false));
+
+  // Puces rapides dans Incident / Observation
+  $('motifQuickChips')?.querySelectorAll('[data-motif-prefix]').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      const prefix = chip.dataset.motifPrefix || '';
+      const cur = $('motifInput').value;
+      if (!cur.startsWith(prefix)) {
+        $('motifInput').value = `${prefix}${cur}`;
+      }
+      $('motifInput').focus();
+    });
+  });
+
+  // Modale Alerte Hors-Zone 200 m
+  $('btnHorsZoneCancel').addEventListener('click', () => {
+    $('horsZoneModal').classList.add('hidden');
+    pendingHorsZoneAction = null;
+    showToast('Pointage annulé (hors-zone).', 'info', 3000);
+  });
+  $('btnHorsZoneRetryGps').addEventListener('click', () => {
+    const pending = pendingHorsZoneAction;
+    $('horsZoneModal').classList.add('hidden');
+    pendingHorsZoneAction = null;
+    if (pending) {
+      enregistrerPointage(pending.actionLabel, {
+        ...pending.options,
+        prefetchedGps: null,
+        bypassHorsZone: false
+      });
+    }
+  });
+  $('btnHorsZoneForce').addEventListener('click', () => {
+    const pending = pendingHorsZoneAction;
+    $('horsZoneModal').classList.add('hidden');
+    pendingHorsZoneAction = null;
+    if (pending) {
+      enregistrerPointage(pending.actionLabel, {
+        ...pending.options,
+        bypassHorsZone: true
+      });
+    }
+  });
+
+  // Modale Régularisation d'oubli guidée
+  $('btnOpenRegToday').addEventListener('click', () => openRegularisationModal(todayParisDate(), ACTIONS.SORTIE));
+  $('btnModalDayReg').addEventListener('click', () => {
+    openRegularisationModal(modalSelectedDate || todayParisDate(), ACTIONS.SORTIE);
+  });
+  $('btnCloseRegModal').addEventListener('click', () => $('regularisationModal').classList.add('hidden'));
+  $('btnCancelReg').addEventListener('click', () => $('regularisationModal').classList.add('hidden'));
+  $('regDateInput').addEventListener('change', updateRegWarning);
+  $('regActionSelect').addEventListener('change', () => {
+    const act = $('regActionSelect').value;
+    if (DEFAULT_TIME_BY_ACTION[act]) $('regTimeInput').value = DEFAULT_TIME_BY_ACTION[act];
+    updateRegWarning();
+  });
+  $('regFileInput').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const isPdf = file.type === 'application/pdf' || isPdfFilename(file.name);
+    const hash = await sha256Blob(file);
+    regAttachment = {
+      blob: file,
+      hash,
+      isPdf,
+      originalName: file.name,
+      mimeType: file.type || (isPdf ? 'application/pdf' : 'image/jpeg')
+    };
+    $('regFileInfo').textContent = `${isPdf ? '📄' : '📸'} ${file.name} (${formatFileSize(file.size)}) • SHA-256 : ${hash.slice(0, 14)}...`;
+    $('regFileInfo').classList.remove('hidden');
+    e.target.value = '';
+  });
+  $('btnSubmitReg').addEventListener('click', soumettreRegularisation);
+
+  // Réglages Rappels & Géofencing 200 m
+  $('btnSaveComfortCfg').addEventListener('click', async () => {
+    const rappelsActifs = $('cfgRappelsActifs').checked;
+    const rappelEntreeHeure = $('cfgRappelEntree').value || '09:05';
+    const rappelPauseHeure = $('cfgRappelPause').value || '13:00';
+    const rappelSortieHeure = $('cfgRappelSortie').value || '19:50';
+    const rappelSortieRappel2 = $('cfgRappelSortie2').checked;
+    const alerteHorsZone = $('cfgAlerteHorsZone').checked;
+    const gpsRayon = Math.max(50, Math.min(1000, Number($('cfgGpsRayon').value) || 200));
+
+    if (rappelsActifs) {
+      const granted = await requestReminderPermission();
+      if (!granted) {
+        showToast('⚠️ Notifications non autorisées par le système : activez-les dans les paramètres Android.', 'error', 5500);
+      }
+    }
+
+    await saveSettings({
+      rappelsActifs,
+      rappelEntreeHeure,
+      rappelPauseHeure,
+      rappelSortieHeure,
+      rappelSortieRappel2,
+      alerteHorsZone,
+      gpsRayon
+    });
+    await refreshAll();
+    showToast('✅ Réglages rappels & géofencing enregistrés !', 'success');
+  });
+
+  $('btnTestReminder').addEventListener('click', async () => {
+    try {
+      const res = await envoyerNotificationTest(currentSettings);
+      if (res.mode === 'toast_fallback') {
+        showToast(`${res.title} — ${res.body}`, 'info', 5000);
+      } else {
+        showToast('🔔 Notification de test envoyée ! Vérifiez la barre de notifications.', 'success');
+      }
+    } catch (err) {
+      showToast(`❌ ${err.message || err}`, 'error', 5000);
+    }
+  });
+
+  const openConfirmSortieModal = () => {
+    const noteEl = $('confirmSortiePhotoNote');
+    if (noteEl) {
+      if (pendingPhoto) {
+        noteEl.innerHTML = '<span style="color:#34d399;font-weight:600;">📸 Photo du soir jointe — elle sera transférée immédiatement sur Google Drive après validation.</span>';
+      } else {
+        noteEl.innerHTML = '<span style="color:#fbbf24;">💡 Aucune photo du soir jointe. Vous pouvez annuler pour prendre une photo avant de clôturer, ou confirmer directement.</span>';
+      }
+    }
+    $('confirmSortieModal').classList.remove('hidden');
+  };
 
   // Bouton principal séquentiel
   $('btnPrimaryAction').addEventListener('click', () => {
     const etat = obtenirEtatJournee(currentEvents, todayParisDate());
     if (etat.estCloturee) return;
     if (etat.prochaineAction === ACTIONS.SORTIE) {
-      $('confirmSortieModal').classList.remove('hidden');
+      openConfirmSortieModal();
     } else {
       enregistrerPointage(etat.prochaineAction);
     }
   });
 
   $('btnSecondarySortie').addEventListener('click', () => {
-    $('confirmSortieModal').classList.remove('hidden');
+    openConfirmSortieModal();
   });
   $('btnConfirmSortieNo').addEventListener('click', () => $('confirmSortieModal').classList.add('hidden'));
   $('btnConfirmSortieYes').addEventListener('click', () => {
@@ -602,7 +1086,10 @@ function bindEvents() {
 
   // Actions rapides
   $('btnQuickGps').addEventListener('click', () => enregistrerPointage(ACTIONS.GPS, { forceGps: true }));
-  $('btnQuickPhoto').addEventListener('click', () => enregistrerPointage(ACTIONS.PHOTO, { requirePhoto: true }));
+  $('btnQuickPhoto').addEventListener('click', () => {
+    const act = pendingPhoto?.isPdf ? ACTIONS.PIECE_JOINTE : ACTIONS.PHOTO;
+    enregistrerPointage(act, { requirePhoto: true });
+  });
 
   $('btnToggleIncident').addEventListener('click', () => {
     activeMotifMode = ACTIONS.INCIDENT;
@@ -706,9 +1193,22 @@ function bindEvents() {
     try {
       $('syncStatusBox').textContent = 'Test de connexion vers Google Drive...';
       const res = await testerConnexionDrive(url, token);
-      $('syncStatusBox').textContent = `✅ Connecté : dossier ${res.folderName} (heure serveur Google : ${res.serverTimestamp})`;
+      $('syncStatusBox').textContent = `✅ Connecté : dossier ${res.folderName} — synchronisation du registre...`;
       showToast('✅ Connexion Google Drive validée !', 'success');
-      await renderSyncHeader();
+      try {
+        const pull = await synchroniserRegistreAutoAuDemarrage();
+        if (pull.ok && pull.addedFromRemote > 0) {
+          await refreshAll();
+          $('syncStatusBox').textContent = `✅ Connecté : dossier ${res.folderName} • ${pull.totalEvents} pointages synchronisés (${pull.drivePhotoCount} photos disponibles sur Drive)`;
+          showToast(`☁️ ${pull.addedFromRemote} pointage(s) récupérés depuis Google Drive !`, 'success', 4500);
+        } else {
+          $('syncStatusBox').textContent = `✅ Connecté : dossier ${res.folderName} (heure serveur Google : ${res.serverTimestamp})`;
+          await renderSyncHeader();
+        }
+      } catch {
+        $('syncStatusBox').textContent = `✅ Connecté : dossier ${res.folderName} (heure serveur Google : ${res.serverTimestamp})`;
+        await renderSyncHeader();
+      }
     } catch (err) {
       $('syncStatusBox').textContent = `❌ ${err.message}`;
       showToast(`Erreur Drive : ${err.message}`, 'error', 5000);
@@ -745,7 +1245,9 @@ function bindEvents() {
     try {
       const res = await restaurerDepuisGoogleDrive((msg) => {
         $('syncStatusBox').textContent = `⬇️ ${msg}`;
-      }, true);
+      }, true, async () => {
+        await refreshAll();
+      });
       await refreshAll();
       const extraFail = res.photosEchouees ? ` (${res.photosEchouees} photo(s) à réessayer)` : '';
       const msg = `✅ Restauration terminée : ${res.eventsRestaures} pointage(s) et ${res.photosRestaurees} photo(s) récupérés${extraFail}.`;
@@ -899,6 +1401,17 @@ async function init() {
   tickClock();
   setInterval(tickClock, 1000);
 
+  // Auto-récupération intelligente depuis Google Drive au démarrage (fusion sans perte)
+  const autoPullFromDrive = () => {
+    if (!currentSettings?.driveScriptUrl || !currentSettings?.driveSecretToken) return;
+    synchroniserRegistreAutoAuDemarrage().then(async (res) => {
+      if (res.ok && res.addedFromRemote > 0) {
+        await refreshAll();
+        showToast(`☁️ Registre mis à jour depuis Google Drive (+${res.addedFromRemote} pointage(s)).`, 'info', 4000);
+      }
+    }).catch(() => {});
+  };
+
   // Vérification PIN local si activé
   if (currentSettings.pinHash && currentSettings.pinSalt) {
     $('pinOverlay').classList.remove('hidden');
@@ -908,6 +1421,8 @@ async function init() {
         $('pinOverlay').classList.add('hidden');
         $('pinUnlockError').classList.add('hidden');
         await refreshAll();
+        autoPullFromDrive();
+        checkGpsLive(true);
       } else {
         $('pinUnlockError').textContent = 'Code PIN incorrect.';
         $('pinUnlockError').classList.remove('hidden');
@@ -917,6 +1432,8 @@ async function init() {
     $('pinUnlockInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') tryUnlock(); });
   } else {
     await refreshAll();
+    autoPullFromDrive();
+    checkGpsLive(true);
   }
 }
 
