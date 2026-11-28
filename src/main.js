@@ -36,6 +36,7 @@ import {
   saveSettings
 } from './modules/db.js';
 import {
+  calculerSyntheseJournee,
   detecterAnomalies,
   evaluerRobustesseEtAgenda,
   genererCertificatScellement,
@@ -122,25 +123,33 @@ function formatFileSize(bytes) {
 function updateGpsLiveStrip(gps) {
   const bar = $('gpsLiveBar');
   const txt = $('gpsLiveText');
+  const sub = $('gpsLiveSub');
   if (!bar || !txt || !currentSettings) return;
+  const rayon = Number(currentSettings.gpsRayon) || 200;
   if (!gps) {
-    bar.className = 'gps-strip mt-8';
-    txt.textContent = '📍 GPS indisponible ou en attente — touchez 🔄 pour vérifier la distance';
+    bar.className = 'geo-banner';
+    txt.textContent = 'GPS en attente / indisponible';
+    if (sub) sub.textContent = `Limite ${rayon} m • Touchez GPS pour vérifier`;
     return;
   }
   const distM = calculerDistanceMetres(gps.lat, gps.lon, currentSettings.gpsLat, currentSettings.gpsLon);
-  const rayon = Number(currentSettings.gpsRayon) || 200;
   const surSite = distM <= rayon;
-  bar.className = `gps-strip mt-8 ${surSite ? 'ok' : 'warn'}`;
+  bar.className = `geo-banner ${surSite ? 'ok' : 'warn'}`;
   txt.textContent = surSite
-    ? `✅ Sur site : ${distM} m du magasin (limite ${rayon} m • ±${gps.accuracy || 0} m)`
-    : `⚠️ Hors zone : ${distM} m du magasin (limite ${rayon} m • ±${gps.accuracy || 0} m)`;
+    ? `Présence sur site validée (${distM} m)`
+    : `Hors zone : ${distM} m du magasin`;
+  if (sub) {
+    sub.textContent = `Limite ${rayon} m • Précision ±${gps.accuracy || 0} m`;
+  }
 }
 
 async function checkGpsLive(silent = false) {
   const txt = $('gpsLiveText');
-  if (!silent && txt) txt.textContent = '⏳ Vérification de votre position GPS...';
+  const icon = $('gpsRefreshIcon');
+  if (icon) icon.classList.add('spin');
+  if (!silent && txt) txt.textContent = 'Recalibrage GPS en cours...';
   const gps = await obtenirPositionGPS(silent ? 6000 : 9000);
+  if (icon) icon.classList.remove('spin');
   updateGpsLiveStrip(gps);
   if (!silent && !gps) {
     showToast('Impossible de capter le GPS. Vérifiez que la localisation est activée.', 'error');
@@ -156,19 +165,25 @@ function setPendingPhoto(photoObj) {
   const wrap = $('photoPreviewWrap');
   const imgEl = $('photoPreviewImg');
   const pdfEl = $('photoPreviewPdfBadge');
+  const led = $('monitorLed');
+  const stLbl = $('monitorStatusLabel');
   if (!photoObj) {
     wrap.classList.add('hidden');
+    if (led) led.className = 'led led-ok';
+    if (stLbl) stLbl.textContent = 'Moniteur prêt';
     return;
   }
+  if (led) led.className = 'led led-pending';
+  if (stLbl) stLbl.textContent = 'Preuve en attente de scellement';
   if (photoObj.isPdf) {
     imgEl.classList.add('hidden');
     pdfEl.classList.remove('hidden');
-    $('photoPreviewInfo').innerHTML = `<strong>📄 PDF prêt : ${photoObj.originalName || 'document.pdf'}</strong><br>${formatFileSize(photoObj.blob.size)} • SHA-256 : <code>${photoObj.hash.slice(0, 14)}...</code>`;
+    $('photoPreviewInfo').innerHTML = `<strong>📄 ${photoObj.originalName || 'document.pdf'}</strong><br><span class="tiny text-sky">${formatFileSize(photoObj.blob.size)}</span> • <code class="tiny text-amber">${photoObj.hash.slice(0, 14)}...</code>`;
   } else {
     pdfEl.classList.add('hidden');
     imgEl.classList.remove('hidden');
     imgEl.src = photoObj.previewUrl;
-    $('photoPreviewInfo').innerHTML = `<strong>📸 Image prête</strong><br>SHA-256 : <code>${photoObj.hash.slice(0, 14)}...</code>${photoObj.exifDate ? `<br>EXIF : ${photoObj.exifDate}` : ''}`;
+    $('photoPreviewInfo').innerHTML = `<strong>📸 ${photoObj.originalName || 'Photo prête'}</strong><br><code class="tiny text-amber">${photoObj.hash.slice(0, 14)}...</code>${photoObj.exifDate ? `<br><span class="tiny text-sky">EXIF : ${photoObj.exifDate}</span>` : ''}`;
   }
   wrap.classList.remove('hidden');
 }
@@ -525,24 +540,34 @@ async function refreshAll() {
 async function renderSyncHeader() {
   const counts = await getPendingSyncCounts();
   const online = await isOnlineNow();
+  const pill = $('btnQuickSync');
   const dot = $('syncDot');
   const txt = $('syncPillText');
+  const totalPending = counts.pendingEvents + counts.pendingPhotos;
 
   if (!online) {
+    if (pill) pill.className = 'sync-pill sync-off';
     dot.className = 'dot offline';
-    txt.textContent = `Hors-ligne (${counts.pendingEvents + counts.pendingPhotos})`;
+    txt.textContent = `Hors-ligne (${totalPending})`;
   } else if (!currentSettings.driveScriptUrl) {
+    if (pill) pill.className = 'sync-pill';
     dot.className = 'dot';
     txt.textContent = 'Local';
-  } else if (counts.pendingEvents + counts.pendingPhotos > 0) {
+  } else if (totalPending > 0) {
+    if (pill) pill.className = 'sync-pill';
     dot.className = 'dot pending';
-    txt.textContent = `À sync (${counts.pendingEvents + counts.pendingPhotos})`;
+    txt.textContent = `Sync (${totalPending})`;
   } else {
+    if (pill) pill.className = 'sync-pill sync-ok';
     dot.className = 'dot online';
-    txt.textContent = 'Drive OK';
+    txt.textContent = 'À jour ✓';
   }
 
-  $('syncQueueBadge').textContent = `${counts.pendingEvents} ptg · ${counts.pendingPhotos} ph en attente`;
+  $('syncQueueBadge').textContent = totalPending > 0 ? `${totalPending} en attente` : '✓ Synchronisé';
+  $('syncQueueBadge').className = `badge ${totalPending > 0 ? 'badge-warn' : 'badge-ok'}`;
+  if ($('driveSummarySub')) {
+    $('driveSummarySub').textContent = `${counts.totalEvents} pointages • ${counts.totalPhotos} pièces archivées`;
+  }
 }
 
 function renderBatteryBanner() {
@@ -586,12 +611,16 @@ function initBatteryMonitor() {
 function renderPointerTab() {
   renderBatteryBanner();
   const today = todayParisDate();
+  const todayEvsAll = currentEvents.filter((e) => e.date === today);
   const etat = obtenirEtatJournee(currentEvents, today);
+  const synthToday = calculerSyntheseJournee(todayEvsAll);
   const hourNow = Number(nowParisISO().slice(11, 13));
 
   $('todayDateBadge').textContent = formaterDateFr(today);
+  if ($('todayDurationBadge')) $('todayDurationBadge').textContent = synthToday.dureeNetteSeule || '00h 00m';
+  if ($('todayJournalSub')) $('todayJournalSub').textContent = `Chaîne probatoire du ${today.split('-').reverse().join('/')}`;
   const stBadge = $('todayStateBadge');
-  stBadge.textContent = etat.estCloturee ? 'Clôturée' : (etat.aEntree ? 'En service' : 'Non démarrée');
+  stBadge.textContent = etat.estCloturee ? 'Journée Clôturée' : (etat.aEntree ? 'En service' : 'Non démarrée');
   stBadge.className = `badge ${etat.estCloturee ? 'badge-ok' : (etat.aEntree ? 'badge-warn' : 'badge-info')}`;
   $('todayStatusLabel').textContent = etat.statutLabel;
 
@@ -599,7 +628,7 @@ function renderPointerTab() {
   const btnSortieSec = $('btnSecondarySortie');
   btnSortieSec.classList.add('hidden');
 
-  btnMain.className = 'btn btn-primary-big mt-12';
+  btnMain.className = 'btn btn-primary-big';
   if (etat.estCloturee) {
     btnMain.textContent = '🔒 Journée Clôturée';
     btnMain.classList.add('state-closed');
@@ -688,8 +717,11 @@ function renderPointerTab() {
         badgeCls = 'badge-warn';
         badgeTxt = '⏳ Photo à envoyer';
       }
+      const evCls = /Sortie/i.test(ev.action)
+        ? 'ev-sortie'
+        : (/Entrée|Entree/i.test(ev.action) ? 'ev-entree' : (/INCIDENT/i.test(ev.action) ? 'ev-incident' : ''));
       return `
-      <div class="timeline-item">
+      <div class="timeline-item ${evCls}">
         <div class="timeline-top">
           <span class="timeline-hour">${ev.dateHeure.slice(11)}</span>
           <span class="timeline-action">${ev.action}</span>
@@ -705,10 +737,17 @@ function renderPointerTab() {
 
 function renderAgendaTab() {
   const audit = evaluerRobustesseEtAgenda(currentEvents, currentPhotoNames, currentSettings.joursReposHebdo);
+  const scoreMoy = audit.resume.scoreGlobalMoyen;
   $('kpiTotalHeures').textContent = `${audit.resume.totalHeures.toFixed(2)} h`;
   $('kpiTotalJours').textContent = String(audit.resume.totalJours);
-  $('kpiScoreMoyen').textContent = `${audit.resume.scoreGlobalMoyen}/100`;
+  $('kpiScoreMoyen').textContent = `${scoreMoy}/100`;
   $('kpiTop3').textContent = String(audit.resume.totalTop3);
+  if ($('kpiScoreBar')) $('kpiScoreBar').style.width = `${Math.max(0, Math.min(100, scoreMoy))}%`;
+  if ($('kpiScoreTag')) {
+    $('kpiScoreTag').textContent = scoreMoy >= 90 ? 'Élite' : (scoreMoy >= 75 ? 'Solide' : 'À renforcer');
+  }
+  if ($('exportJoursBadge')) $('exportJoursBadge').textContent = `${audit.resume.totalJours} JOURS`;
+  if ($('exportTop3Badge')) $('exportTop3Badge').textContent = `${audit.resume.totalTop3} PREUVES`;
 
   $('btnFilterTop3').textContent = filterTop3Only ? '🎯 Top 3 : ACTIF' : '🎯 Top 3 : OFF';
 
@@ -1093,38 +1132,68 @@ function bindEvents() {
   });
   $('btnTopProfil')?.addEventListener('click', () => switchTab('profil'));
 
-  const confirmReplacePendingPhoto = () => {
-    if (!pendingPhoto) return true;
-    return confirm('Une photo/pièce est déjà en attente d’enregistrement. Voulez-vous la remplacer ? (Annulez pour cliquer sur "✅ Sceller" d’abord.)');
+  // Modale Garde-Fou Écrasement Photo (3 choix propres : Annuler / Remplacer / Sceller d'abord)
+  let queuedCaptureFn = null;
+  const runWithOverwriteGuard = (captureFn) => {
+    if (!pendingPhoto) {
+      captureFn();
+      return;
+    }
+    queuedCaptureFn = captureFn;
+    $('overwriteModal')?.classList.remove('hidden');
   };
 
-  // Caméra / Galerie
-  $('btnTakePhoto').addEventListener('click', async () => {
-    if (!confirmReplacePendingPhoto()) return;
-    if (isNativePlatform()) {
-      try {
-        const res = await capturerPhotoNative('CAMERA');
-        if (res?.blob) await preparePhotoFromBlob(res.blob);
-      } catch (e) {
-        if (!String(e).includes('cancel')) showToast(`Caméra : ${e.message || e}`, 'error');
-      }
-    } else {
-      $('hiddenPhotoInput').click();
+  $('btnOverwriteCancel')?.addEventListener('click', () => {
+    $('overwriteModal')?.classList.add('hidden');
+    queuedCaptureFn = null;
+  });
+  $('btnOverwriteReplace')?.addEventListener('click', () => {
+    const fn = queuedCaptureFn;
+    queuedCaptureFn = null;
+    $('overwriteModal')?.classList.add('hidden');
+    setPendingPhoto(null);
+    if (fn) fn();
+  });
+  $('btnOverwriteSealFirst')?.addEventListener('click', async () => {
+    const fn = queuedCaptureFn;
+    queuedCaptureFn = null;
+    $('overwriteModal')?.classList.add('hidden');
+    if (pendingPhoto) {
+      const act = pendingPhoto.isPdf ? ACTIONS.PIECE_JOINTE : ACTIONS.PHOTO;
+      await enregistrerPointage(act, { requirePhoto: true });
     }
+    if (fn) fn();
   });
 
-  $('btnPickGallery').addEventListener('click', async () => {
-    if (!confirmReplacePendingPhoto()) return;
-    if (isNativePlatform()) {
-      try {
-        const res = await capturerPhotoNative('PHOTOS');
-        if (res?.blob) await preparePhotoFromBlob(res.blob);
-      } catch (e) {
-        if (!String(e).includes('cancel')) showToast(`Galerie : ${e.message || e}`, 'error');
+  // Caméra / Galerie / PDF
+  $('btnTakePhoto').addEventListener('click', () => {
+    runWithOverwriteGuard(async () => {
+      if (isNativePlatform()) {
+        try {
+          const res = await capturerPhotoNative('CAMERA');
+          if (res?.blob) await preparePhotoFromBlob(res.blob, res.originalName);
+        } catch (e) {
+          if (!String(e).includes('cancel')) showToast(`Caméra : ${e.message || e}`, 'error');
+        }
+      } else {
+        $('hiddenPhotoInput').click();
       }
-    } else {
-      $('hiddenGalleryInput').click();
-    }
+    });
+  });
+
+  $('btnPickGallery').addEventListener('click', () => {
+    runWithOverwriteGuard(async () => {
+      if (isNativePlatform()) {
+        try {
+          const res = await capturerPhotoNative('PHOTOS');
+          if (res?.blob) await preparePhotoFromBlob(res.blob, res.originalName);
+        } catch (e) {
+          if (!String(e).includes('cancel')) showToast(`Galerie : ${e.message || e}`, 'error');
+        }
+      } else {
+        $('hiddenGalleryInput').click();
+      }
+    });
   });
 
   const handleFileInput = async (e) => {
@@ -1136,8 +1205,7 @@ function bindEvents() {
   $('hiddenGalleryInput').addEventListener('change', handleFileInput);
   $('hiddenAttachmentInput').addEventListener('change', handleFileInput);
   $('btnPickAttachment').addEventListener('click', () => {
-    if (!confirmReplacePendingPhoto()) return;
-    $('hiddenAttachmentInput').click();
+    runWithOverwriteGuard(() => $('hiddenAttachmentInput').click());
   });
   $('btnMotifAttach').addEventListener('click', () => $('hiddenAttachmentInput').click());
   $('btnSavePendingPhotoNow')?.addEventListener('click', () => {
@@ -1349,8 +1417,8 @@ function bindEvents() {
   });
 
   // Actions rapides
-  $('btnQuickGps').addEventListener('click', () => enregistrerPointage(ACTIONS.GPS, { forceGps: true }));
-  $('btnQuickPhoto').addEventListener('click', () => {
+  $('btnQuickGps')?.addEventListener('click', () => enregistrerPointage(ACTIONS.GPS, { forceGps: true }));
+  $('btnQuickPhoto')?.addEventListener('click', () => {
     const act = pendingPhoto?.isPdf ? ACTIONS.PIECE_JOINTE : ACTIONS.PHOTO;
     enregistrerPointage(act, { requirePhoto: true });
   });
