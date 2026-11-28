@@ -9,6 +9,7 @@ import {
   ENTREPRISE_ADRESSE,
   ENTREPRISE_NOM,
   SALARIE_NOM,
+  extractPublicProfileFromSettings,
   nowParisISO
 } from './constants.js';
 import {
@@ -51,7 +52,9 @@ function drawHeader(doc, title, subtitle, accentRgb = [59, 130, 246]) {
   doc.text(cleanPdfText(subtitle), 105, 19, { align: 'center' });
 }
 
-function drawFooters(doc, hashGlobal) {
+function drawFooters(doc, hashGlobal, settings = null) {
+  const salNom = settings?.salarieNom || SALARIE_NOM;
+  const entNom = settings?.entrepriseNom || ENTREPRISE_NOM;
   const total = doc.getNumberOfPages();
   for (let i = 1; i <= total; i++) {
     doc.setPage(i);
@@ -59,7 +62,7 @@ function drawFooters(doc, hashGlobal) {
     doc.setFontSize(7.5);
     doc.setTextColor(120, 130, 145);
     doc.text(
-      cleanPdfText(`${SALARIE_NOM} c/ ${ENTREPRISE_NOM} | Sceau SHA-256 : ${hashGlobal.slice(0, 16)}... | Page ${i}/${total}`),
+      cleanPdfText(`${salNom} c/ ${entNom} | Sceau SHA-256 : ${hashGlobal.slice(0, 16)}... | Page ${i}/${total}`),
       105,
       290,
       { align: 'center' }
@@ -70,24 +73,37 @@ function drawFooters(doc, hashGlobal) {
 /**
  * 1. Génère le Rapport Officiel de Pointage Certifié (global ou d'une journée).
  */
-export async function buildRapportPointagePdfBlob(events, { dateCible = null, includePhotos = true } = {}) {
+export async function buildRapportPointagePdfBlob(events, { dateCible = null, includePhotos = true, settings = null } = {}) {
   const { hashGlobal } = await genererCertificatScellement(events);
   const filtered = dateCible ? events.filter((e) => e.date === dateCible) : events;
   const synth = dateCible ? calculerSyntheseJournee(filtered) : null;
+  const salNom = settings?.salarieNom || SALARIE_NOM;
+  const entNom = settings?.entrepriseNom || ENTREPRISE_NOM;
+  const entAdr = settings?.entrepriseAdresse || ENTREPRISE_ADRESSE;
+  const rayon = Number(settings?.gpsRayon) || 200;
 
   const doc = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4' });
   drawHeader(
     doc,
     'DOSSIER DE PREUVE - RELEVE DE POINTAGE CERTIFIE',
-    'Tracabilite geolocalisee (200m) et scellee par empreinte cryptographique SHA-256'
+    `Tracabilite geolocalisee (${rayon}m) et scellee par empreinte cryptographique SHA-256`
   );
 
   let y = 34;
   doc.setTextColor(30, 41, 59);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
-  doc.text(cleanPdfText(`Salarie : ${SALARIE_NOM}`), 12, y); y += 5;
-  doc.text(cleanPdfText(`Etablissement : ${ENTREPRISE_NOM} - ${ENTREPRISE_ADRESSE}`), 12, y); y += 5;
+  const contratTxt = settings?.typeContrat ? ` (${settings.typeContrat} ${settings.heuresContratHebdo || 35}h / ${settings.joursTravailContrat || 5}j)` : '';
+  doc.text(cleanPdfText(`Salarie : ${salNom}${settings?.salariePoste ? ` - ${settings.salariePoste}` : ''}${contratTxt}`), 12, y); y += 5;
+  const coordParts = [settings?.salarieAdresse, settings?.salarieTelephone, settings?.salarieEmail].filter(Boolean);
+  if (coordParts.length > 0) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.2);
+    doc.text(cleanPdfText(`Coordonnees : ${coordParts.join(' | ')}`), 12, y); y += 4.5;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+  }
+  doc.text(cleanPdfText(`Etablissement : ${entNom}${entAdr ? ` - ${entAdr}` : ''}${settings?.entrepriseSiret ? ` (${settings.entrepriseSiret})` : ''}`), 12, y); y += 5;
   if (dateCible) {
     doc.text(cleanPdfText(`Journee auditee : ${dateCible}`), 12, y); y += 5;
   }
@@ -229,39 +245,52 @@ export async function buildRapportPointagePdfBlob(events, { dateCible = null, in
     }
   }
 
-  drawFooters(doc, hashGlobal);
+  drawFooters(doc, hashGlobal, settings);
   return doc.output('blob');
 }
 
 /**
  * 2. Génère le Bordereau Chiffré PDF (Pièce n° 4).
  */
-export async function buildChiffragePdfBlob(events, params) {
+export async function buildChiffragePdfBlob(events, params, settings = null) {
   const { hashGlobal } = await genererCertificatScellement(events);
   const bilan = auditerEtChiffrerCreances(events, params);
+  const salNom = settings?.salarieNom || SALARIE_NOM;
+  const entNom = settings?.entrepriseNom || ENTREPRISE_NOM;
+  const cphTitre = (settings?.tribunalCph || "CONSEIL DE PRUD'HOMMES DE BOBIGNY").toUpperCase();
   const doc = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4' });
 
   drawHeader(
     doc,
-    'CONSEIL DE PRUD\'HOMMES DE BOBIGNY - PIECE N 4',
+    `${cphTitre} - PIECE N 4`,
     'Bordereau detaille des creances salariales & indemnitaires (Art. L. 3245-1)',
     [217, 119, 6]
   );
 
   let y = 34;
+  const coordParts = [settings?.salarieAdresse, settings?.salarieTelephone, settings?.salarieEmail].filter(Boolean);
+  const boxH = coordParts.length > 0 ? 27 : 22;
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(203, 213, 225);
-  doc.rect(12, y, 186, 22, 'FD');
+  doc.rect(12, y, 186, boxH, 'FD');
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9);
   doc.setTextColor(15, 23, 42);
-  doc.text(`DEMANDEUR : M. ${SALARIE_NOM}`, 15, y + 6);
-  doc.text(`DEFENDEUR : ${ENTREPRISE_NOM}`, 108, y + 6);
+  doc.text(cleanPdfText(`DEMANDEUR : ${salNom}`), 15, y + 6);
+  doc.text(cleanPdfText(`DEFENDEUR : ${entNom}`), 108, y + 6);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
   doc.text(cleanPdfText(`Periode : ${bilan.arrieres.libellePeriode}`), 15, y + 12);
-  doc.text(cleanPdfText(`Base : ${bilan.parametres.salaireMensuelBrut.toFixed(2)} EUR/mois (${bilan.parametres.tauxHoraireBase.toFixed(2)} EUR/h)`), 15, y + 18);
-  y += 27;
+  doc.text(
+    cleanPdfText(`Base : ${bilan.parametres.salaireMensuelBrut.toFixed(2)} EUR/mois (${bilan.parametres.tauxHoraireBase.toFixed(2)} EUR/h) | Contrat : ${bilan.parametres.typeContrat} ${bilan.parametres.heuresContratHebdo}h / ${bilan.parametres.joursTravailContrat}j`),
+    15,
+    y + 18
+  );
+  if (coordParts.length > 0) {
+    doc.setFontSize(7.2);
+    doc.text(cleanPdfText(`Coordonnees demandeur : ${coordParts.join(' | ')}`), 15, y + 23.5);
+  }
+  y += boxH + 5;
 
   // Encadré Total
   doc.setFillColor(254, 252, 232);
@@ -348,14 +377,14 @@ export async function buildChiffragePdfBlob(events, params) {
   doc.setTextColor(15, 23, 42);
   doc.text(hashGlobal, 15, y + 10);
 
-  drawFooters(doc, hashGlobal);
+  drawFooters(doc, hashGlobal, settings);
   return doc.output('blob');
 }
 
 /**
  * 3. Génère le PDF Synthèse Top 3 Preuves Hebdomadaires.
  */
-export async function buildTop3PdfBlob(events, joursReposHebdo = [0]) {
+export async function buildTop3PdfBlob(events, joursReposHebdo = [0], settings = null) {
   const photoNames = await getPhotoNamesSet();
   const audit = evaluerRobustesseEtAgenda(events, photoNames, joursReposHebdo);
   const { hashGlobal } = await genererCertificatScellement(events);
@@ -420,7 +449,7 @@ export async function buildTop3PdfBlob(events, joursReposHebdo = [0]) {
     y += 3;
   }
 
-  drawFooters(doc, hashGlobal);
+  drawFooters(doc, hashGlobal, settings);
   return doc.output('blob');
 }
 
@@ -437,6 +466,7 @@ export async function exporterKitAvocatZip(events, settings, onProgress = () => 
   zip.file('pointage.csv', csvContent);
   zip.file('Piece_3_scellement_global.sha256', sha256FileContent);
   zip.file('Piece_3_certificat_scellement.json', JSON.stringify(certificat, null, 2));
+  zip.file('profil_utilisateur.json', JSON.stringify(extractPublicProfileFromSettings(settings), null, 2));
 
   // Récapitulatif Excel UTF-8 BOM
   const recapLines = ['Date;Heure Entree;Heure Sortie;Temps de Pause;Duree Totale (heures)'];
@@ -449,17 +479,21 @@ export async function exporterKitAvocatZip(events, settings, onProgress = () => 
   zip.file('Recapitulatif_Heures.csv', '\uFEFF' + recapLines.join('\n') + '\n');
 
   onProgress('Génération des pièces PDF (Pointages, Chiffrage, Top 3)...');
-  const pdfGlobal = await buildRapportPointagePdfBlob(events, { includePhotos: false });
+  const pdfGlobal = await buildRapportPointagePdfBlob(events, { includePhotos: false, settings });
   zip.file('Piece_1_Rapport_Prudhommes_Global.pdf', pdfGlobal);
 
   const pdfChiffrage = await buildChiffragePdfBlob(events, {
     tauxHoraireBrut: settings.tauxHoraireBrut,
     salaireMensuelBrut: settings.salaireMensuelBrut,
-    anneesArrieres: settings.anneesArrieres
-  });
+    anneesArrieres: settings.anneesArrieres,
+    heuresContratHebdo: settings.heuresContratHebdo,
+    joursTravailContrat: settings.joursTravailContrat,
+    joursReposHebdo: settings.joursReposHebdo,
+    typeContrat: settings.typeContrat
+  }, settings);
   zip.file('Piece_4_Bordereau_Chiffrage_Creances.pdf', pdfChiffrage);
 
-  const pdfTop3 = await buildTop3PdfBlob(events, settings.joursReposHebdo);
+  const pdfTop3 = await buildTop3PdfBlob(events, settings.joursReposHebdo, settings);
   zip.file('Piece_5_Synthese_Top3_Preuves_Hebdo.pdf', pdfTop3);
 
   // Inclusion des pièces jointes PDF / captures SMS & incidents dans l'archive Avocat

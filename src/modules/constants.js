@@ -3,7 +3,7 @@
  * Compatibles à 100 % avec le registre pointage.csv existant.
  */
 
-export const APP_VERSION = '1.3.1';
+export const APP_VERSION = '1.4.0';
 export const TIMEZONE_PARIS = 'Europe/Paris';
 
 export const SALARIE_NOM = 'Hamid HOUSSAINI';
@@ -41,8 +41,24 @@ export const MOIS_FR = [
 ];
 
 export const DEFAULT_SETTINGS = {
+  // Identité du salarié (Demandeur)
   salarieNom: SALARIE_NOM,
+  salarieAdresse: '',
+  salarieTelephone: '',
+  salarieEmail: '',
+  salariePoste: '',
+  dateEmbauche: '',
+  // Société (Défendeur) & Tribunal
   entrepriseNom: ENTREPRISE_NOM,
+  entrepriseAdresse: ENTREPRISE_ADRESSE,
+  entrepriseSiret: '',
+  tribunalCph: "Conseil de Prud'hommes de Bobigny",
+  // Contrat de travail
+  typeContrat: 'CDI',
+  heuresContratHebdo: 35,
+  joursTravailContrat: 5,
+  pauseContratMin: 60,
+  // Géofencing & Rappels
   gpsLat: GPS_MAGASIN.lat,
   gpsLon: GPS_MAGASIN.lon,
   gpsRayon: GPS_MAGASIN.rayonMetres,
@@ -53,15 +69,60 @@ export const DEFAULT_SETTINGS = {
   rappelSortieHeure: '19:50',
   rappelSortieRappel2: true,
   joursReposHebdo: [0], // 0 = Lundi par défaut
+  // Salaires & Chiffrage
   tauxHoraireBrut: 12.0,
   salaireMensuelBrut: 1820.04,
   anneesArrieres: 3,
+  // Google Drive & Sécurité locale (JAMAIS exportés dans profil_utilisateur.json)
   driveScriptUrl: '',
   driveSecretToken: '',
   autoSyncDrive: true,
   pinHash: '',
   pinSalt: ''
 };
+
+export const PROFILE_SYNC_KEYS = [
+  'salarieNom',
+  'salarieAdresse',
+  'salarieTelephone',
+  'salarieEmail',
+  'salariePoste',
+  'dateEmbauche',
+  'entrepriseNom',
+  'entrepriseAdresse',
+  'entrepriseSiret',
+  'tribunalCph',
+  'typeContrat',
+  'heuresContratHebdo',
+  'joursTravailContrat',
+  'pauseContratMin',
+  'gpsLat',
+  'gpsLon',
+  'gpsRayon',
+  'alerteHorsZone',
+  'rappelsActifs',
+  'rappelEntreeHeure',
+  'rappelPauseHeure',
+  'rappelSortieHeure',
+  'rappelSortieRappel2',
+  'joursReposHebdo',
+  'tauxHoraireBrut',
+  'salaireMensuelBrut',
+  'anneesArrieres'
+];
+
+/**
+ * Extrait uniquement les champs sûrs du profil/contrat (exclut strictement PIN et secrets Drive).
+ */
+export function extractPublicProfileFromSettings(settings) {
+  const out = { version: APP_VERSION, updatedAt: nowParisISO() };
+  for (const k of PROFILE_SYNC_KEYS) {
+    if (settings && settings[k] !== undefined) {
+      out[k] = settings[k];
+    }
+  }
+  return out;
+}
 
 /**
  * Retourne l'horodatage courant en fuseau Europe/Paris au format 'YYYY-MM-DD HH:MM:SS'

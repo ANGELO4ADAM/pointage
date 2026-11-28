@@ -9,11 +9,27 @@ import { parseTimestampMs } from './csv_io.js';
 
 const round2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
 
-export function auditerEtChiffrerCreances(events, { tauxHoraireBrut = 12.0, salaireMensuelBrut = null, anneesArrieres = 3.0 } = {}) {
+export function auditerEtChiffrerCreances(
+  events,
+  {
+    tauxHoraireBrut = 12.0,
+    salaireMensuelBrut = null,
+    anneesArrieres = 3.0,
+    heuresContratHebdo = 35,
+    joursTravailContrat = 5,
+    joursReposHebdo = [0],
+    typeContrat = 'CDI'
+  } = {}
+) {
   let taux = Number(tauxHoraireBrut) || 12.0;
-  let salaire = salaireMensuelBrut ? Number(salaireMensuelBrut) : round2(taux * 151.67);
+  const hContrat = Math.max(1, Math.min(48, Number(heuresContratHebdo) || 35));
+  const jContrat = Math.max(1, Math.min(7, Number(joursTravailContrat) || 5));
+  const reposSet = new Set(Array.isArray(joursReposHebdo) ? joursReposHebdo : [0]);
+  const heuresMensuellesContrat = round2((hContrat * 52) / 12);
+
+  let salaire = salaireMensuelBrut ? Number(salaireMensuelBrut) : round2(taux * heuresMensuellesContrat);
   if (salaireMensuelBrut && !tauxHoraireBrut) {
-    taux = round2(salaire / 151.67);
+    taux = round2(salaire / (heuresMensuellesContrat || 151.67));
   }
   const taux25 = round2(taux * 1.25);
   const taux50 = round2(taux * 1.50);
@@ -29,6 +45,7 @@ export function auditerEtChiffrerCreances(events, { tauxHoraireBrut = 12.0, sala
   const joursDep10h = [];
   const violationsRepos11h = [];
   const dimanchesTravailles = [];
+  const joursTravaillesSurRepos = [];
   let prevSortieMs = null;
   let prevSortieDate = null;
   let prevSortieHeure = '';
@@ -37,11 +54,15 @@ export function auditerEtChiffrerCreances(events, { tauxHoraireBrut = 12.0, sala
     const synth = calculerSyntheseJournee(evs);
     const hTrav = synth.dureeDecimale || 0;
     const { key, week } = getISOWeekInfo(dStr);
+    const wd = weekdayMondayZero(dStr);
     if (hTrav > 10) {
       joursDep10h.push({ date: dStr, heures: round2(hTrav), depassement: round2(hTrav - 10) });
     }
-    if (hTrav > 0 && weekdayMondayZero(dStr) === 6) {
+    if (hTrav > 0 && wd === 6) {
       dimanchesTravailles.push({ date: dStr, heures: round2(hTrav) });
+    }
+    if (hTrav > 0 && reposSet.has(wd)) {
+      joursTravaillesSurRepos.push({ date: dStr, heures: round2(hTrav) });
     }
 
     const entreeMs = /^\d{2}:\d{2}/.test(synth.heureEntree || '') ? parseTimestampMs(`${dStr} ${synth.heureEntree}`) : 0;
@@ -87,24 +108,40 @@ export function auditerEtChiffrerCreances(events, { tauxHoraireBrut = 12.0, sala
 
   let echantillonSup25 = 0;
   let echantillonSup50 = 0;
+  let heuresComplementairesEchantillon = 0;
   const semCompletes25 = [];
   const semCompletes50 = [];
+  const semCompletesTotal = [];
   const semainesDep48 = [];
   const semainesViolRepos = [];
+  const semainesDepJoursContrat = [];
+  const semainesRequalifTempsPlein = [];
+
+  // Heures sup déjà intégrées au contrat (ex: contrat 39h => 4h à +25% déjà payées)
+  const dejaPayees25 = hContrat > 35 ? Math.min(hContrat - 35, 8) : 0;
+  const dejaPayees50 = hContrat > 43 ? (hContrat - 43) : 0;
 
   for (const s of semaines.values()) {
     const hTot = s.totalHeures;
+    if (hContrat < 35 && hTot > hContrat) {
+      heuresComplementairesEchantillon = round2(heuresComplementairesEchantillon + Math.min(hTot, 35) - hContrat);
+      if (hTot >= 35) semainesRequalifTempsPlein.push([s.key, hTot]);
+    }
     if (hTot > 35) {
       const exc = hTot - 35;
-      s.heuresSup25 = round2(Math.min(exc, 8));
-      s.heuresSup50 = round2(Math.max(0, exc - 8));
+      const brut25 = Math.min(exc, 8);
+      const brut50 = Math.max(0, exc - 8);
+      s.heuresSup25 = round2(Math.max(0, brut25 - dejaPayees25));
+      s.heuresSup50 = round2(Math.max(0, brut50 - dejaPayees50));
     }
     echantillonSup25 += s.heuresSup25;
     echantillonSup50 += s.heuresSup50;
 
-    if (s.nbJoursTravailles >= 5) {
+    const seuilSemaineComplete = Math.min(5, jContrat);
+    if (s.nbJoursTravailles >= seuilSemaineComplete) {
       semCompletes25.push(s.heuresSup25);
       semCompletes50.push(s.heuresSup50);
+      semCompletesTotal.push(hTot);
     }
     if (hTot > 48) {
       s.depassement48h = round2(hTot - 48);
@@ -114,7 +151,15 @@ export function auditerEtChiffrerCreances(events, { tauxHoraireBrut = 12.0, sala
       s.violationReposHebdo = true;
       semainesViolRepos.push(s.key);
     }
+    if (s.nbJoursTravailles > jContrat) {
+      semainesDepJoursContrat.push([s.key, s.nbJoursTravailles]);
+    }
   }
+
+  const moyHeuresSemaineReelle = semCompletesTotal.length
+    ? round2(semCompletesTotal.reduce((a, b) => a + b, 0) / semCompletesTotal.length)
+    : 0;
+  const ecartHeuresSemaine = round2(Math.max(0, moyHeuresSemaineReelle - hContrat));
 
   const moySup25 = semCompletes25.length
     ? semCompletes25.reduce((a, b) => a + b, 0) / semCompletes25.length
@@ -167,7 +212,23 @@ export function auditerEtChiffrerCreances(events, { tauxHoraireBrut = 12.0, sala
       tauxHoraireBase: taux,
       salaireMensuelBrut: salaire,
       tauxSup25: taux25,
-      tauxSup50: taux50
+      tauxSup50: taux50,
+      typeContrat,
+      heuresContratHebdo: hContrat,
+      joursTravailContrat: jContrat
+    },
+    comparaisonContrat: {
+      typeContrat,
+      heuresContratHebdo: hContrat,
+      joursTravailContrat: jContrat,
+      moyHeuresSemaineReelle,
+      ecartHeuresSemaine,
+      nbSemainesDepJoursContrat: semainesDepJoursContrat.length,
+      nbJoursTravaillesSurRepos: joursTravaillesSurRepos.length,
+      joursTravaillesSurRepos,
+      estTempsPartiel: hContrat < 35,
+      nbSemainesRequalifTempsPlein: semainesRequalifTempsPlein.length,
+      heuresComplementairesEchantillon
     },
     infractionsCodeTravail: {
       depassement10hJour: {

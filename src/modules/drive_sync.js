@@ -17,8 +17,10 @@ import {
   getSettings,
   putEvent,
   putManyEvents,
-  putPhoto
+  putPhoto,
+  saveSettings
 } from './db.js';
+import { PROFILE_SYNC_KEYS, extractPublicProfileFromSettings } from './constants.js';
 import { genererCertificatScellement } from './audit.js';
 import { parsePointageCsv, parseTimestampMs } from './csv_io.js';
 import { base64ToBlob, blobToBase64, extraireDateNomFichier, isOnlineNow } from './native.js';
@@ -202,6 +204,7 @@ async function fetchDriveCatalog(scriptUrl, token, forceRefresh = false) {
   const uniquePhotos = deduplicateDrivePhotoFiles(remote.photoFiles || []);
   _cachedCatalog = {
     csvContent: remote.csvContent || '',
+    profilJson: remote.profilJson || '',
     photoFiles: uniquePhotos,
     serverTimestamp: remote.serverTimestamp || new Date().toISOString()
   };
@@ -404,12 +407,14 @@ export async function synchroniserVersGoogleDrive(onProgress = () => {}, options
       const certData = await genererCertificatScellement(events);
       hashGlobal = certData.hashGlobal;
 
+      const profilJson = JSON.stringify(extractPublicProfileFromSettings(settings), null, 2);
       const resCsv = await postToDriveScript(scriptUrl, {
         action: 'sync_registry',
         token,
         csvContent: certData.csvContent,
         sha256Content: certData.sha256FileContent,
         certificatJson: JSON.stringify(certData.certificat, null, 2),
+        profilJson,
         hashGlobal
       }, 60000, 3);
 
@@ -523,6 +528,26 @@ export async function restaurerDepuisGoogleDrive(onProgress = () => {}, inclureP
     const localEvents = await getAllEvents();
     const { merged, addedFromRemote } = await mergeAndPersistRemoteCsv(localEvents, catalog.csvContent);
 
+    // Restaurer aussi le profil utilisateur & contrat s'il existe sur Google Drive (sans jamais toucher PIN / clés Drive)
+    let profilRestaure = false;
+    if (catalog.profilJson) {
+      try {
+        const parsedProfil = JSON.parse(catalog.profilJson);
+        if (parsedProfil && typeof parsedProfil === 'object') {
+          const safePatch = {};
+          for (const k of PROFILE_SYNC_KEYS) {
+            if (parsedProfil[k] !== undefined) safePatch[k] = parsedProfil[k];
+          }
+          if (Object.keys(safePatch).length > 0) {
+            await saveSettings(safePatch);
+            profilRestaure = true;
+          }
+        }
+      } catch {
+        // Ignorer un profil JSON mal formé
+      }
+    }
+
     if (typeof onBatchProgress === 'function') {
       await onBatchProgress({ phase: 'csv', eventsCount: merged.length });
     }
@@ -571,6 +596,7 @@ export async function restaurerDepuisGoogleDrive(onProgress = () => {}, inclureP
       ok: true,
       eventsRestaures: merged.length,
       addedFromRemote,
+      profilRestaure,
       photosRestaurees,
       photosEchouees
     };

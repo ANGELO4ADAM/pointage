@@ -205,6 +205,9 @@ function doPost(e) {
       if (body.certificatJson) {
         writeOrUpdateTextFile(dirs.root, 'certificat_scellement.json', String(body.certificatJson), 'application/json');
       }
+      if (body.profilJson) {
+        writeOrUpdateTextFile(dirs.root, 'profil_utilisateur.json', String(body.profilJson), 'application/json');
+      }
 
       return jsonResponse({
         ok: true,
@@ -217,6 +220,8 @@ function doPost(e) {
     if (action === 'restore_registry') {
       var csvIt = dirs.root.getFilesByName('pointage.csv');
       var csvText = csvIt.hasNext() ? csvIt.next().getBlob().getDataAsString() : '';
+      var profIt = dirs.root.getFilesByName('profil_utilisateur.json');
+      var profText = profIt.hasNext() ? profIt.next().getBlob().getDataAsString() : '';
       var photoFiles = [];
       var phIt = dirs.photos.getFiles();
       while (phIt.hasNext()) {
@@ -231,6 +236,7 @@ function doPost(e) {
       return jsonResponse({
         ok: true,
         csvContent: csvText,
+        profilJson: profText,
         photoFiles: photoFiles,
         serverTimestamp: serverNow
       });

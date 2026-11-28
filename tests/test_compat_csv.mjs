@@ -19,6 +19,7 @@ import {
   genererCertificatScellement
 } from '../src/modules/audit.js';
 import { auditerEtChiffrerCreances } from '../src/modules/chiffrage.js';
+import { DEFAULT_SETTINGS, extractPublicProfileFromSettings } from '../src/modules/constants.js';
 import { buildReminderSchedule, parisDateTimeToEpochMs } from '../src/modules/reminders.js';
 
 const csvPath = path.resolve(process.cwd(), '..', 'pointage.csv');
@@ -91,7 +92,31 @@ assert.equal(schedOpen.some((r) => r.date === '2026-11-30'), false, 'Lundi jour 
 const schedClosed = buildReminderSchedule(closedDayEvents, testSettings, morningMs);
 assert.equal(schedClosed.filter((r) => r.date === '2026-11-29').length, 0, 'Journée clôturée : aucun rappel restant aujourd’hui');
 
-console.log('✅ Compatibilité 100 % validée avec /home/sid/POINTAGE/pointage.csv + Option 2 Confort Android !');
+// Vérifier le moteur Contrat (35h vs 39h vs Temps partiel) & la sécurité de profil_utilisateur.json
+const bilan39h = auditerEtChiffrerCreances(events, { tauxHoraireBrut: 12.0, anneesArrieres: 3.0, heuresContratHebdo: 39, joursTravailContrat: 5 });
+assert.ok(bilan39h.totaux.totalSup25 < bilan3ans.totaux.totalSup25, 'Un contrat 39h doit déduire les 4h sup +25% déjà payées');
+assert.equal(bilan39h.comparaisonContrat.heuresContratHebdo, 39);
+assert.ok(bilan39h.comparaisonContrat.moyHeuresSemaineReelle > 45);
+
+const bilan24h = auditerEtChiffrerCreances(events, { tauxHoraireBrut: 12.0, anneesArrieres: 0, heuresContratHebdo: 24, joursTravailContrat: 4, typeContrat: 'Temps partiel' });
+assert.equal(bilan24h.comparaisonContrat.estTempsPartiel, true);
+assert.ok(bilan24h.comparaisonContrat.nbSemainesRequalifTempsPlein > 0, 'Doit détecter les semaines >= 35h sur temps partiel');
+
+const pubProfile = extractPublicProfileFromSettings({
+  ...DEFAULT_SETTINGS,
+  salarieAdresse: '12 Rue Test',
+  pinHash: 'SECRET_PIN_HASH',
+  pinSalt: 'SECRET_SALT',
+  driveSecretToken: 'SECRET_DRIVE_TOKEN',
+  driveScriptUrl: 'https://script.google.com/secret'
+});
+assert.equal(pubProfile.salarieAdresse, '12 Rue Test');
+assert.equal(pubProfile.pinHash, undefined, 'pinHash ne doit JAMAIS être exporté dans profil_utilisateur.json');
+assert.equal(pubProfile.pinSalt, undefined, 'pinSalt ne doit JAMAIS être exporté dans profil_utilisateur.json');
+assert.equal(pubProfile.driveSecretToken, undefined, 'driveSecretToken ne doit JAMAIS être exporté');
+assert.equal(pubProfile.driveScriptUrl, undefined, 'driveScriptUrl ne doit JAMAIS être exporté');
+
+console.log('✅ Compatibilité 100 % validée avec /home/sid/POINTAGE/pointage.csv + v1.4 (Profil & Contrat) !');
 console.log(`   • Enregistrements lus     : ${events.length} (réf. Python : ${refCert.nombre_enregistrements})`);
 console.log(`   • Journées auditées       : ${certificat.nombre_journees_traitees} (réf. Python : ${refCert.nombre_journees_traitees})`);
 console.log(`   • Anomalies détectées     : ${anomalies.length}`);

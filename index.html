@@ -45,6 +45,9 @@
 
     <!-- ==================== ONGLET 1 : POINTER ==================== -->
     <section id="tab-pointer" class="tab-panel active">
+      <!-- Alerte Batterie Faible (si journée ouverte < 15 %) -->
+      <div id="batteryWarnBox" class="card card-warning hidden"></div>
+
       <!-- Encart anomalies proactives -->
       <div id="anomaliesBox" class="card card-warning hidden"></div>
 
@@ -203,6 +206,11 @@
       </div>
 
       <div class="card">
+        <h3>📋 Contrat vs Réel Constaté & État du Dossier</h3>
+        <div id="chifContratBox" class="stack-sm mt-12"></div>
+      </div>
+
+      <div class="card">
         <h3>Détail Poste par Poste</h3>
         <div id="chifPostesList" class="stack-sm mt-12"></div>
       </div>
@@ -250,6 +258,127 @@
           ⬇️ Restaurer tout depuis Google Drive (nouveau téléphone)
         </button>
         <div id="syncStatusBox" class="small muted mt-8"></div>
+      </div>
+
+      <!-- Bloc Mon Profil, Société & Contrat de Travail -->
+      <div class="card">
+        <div class="card-header">
+          <h3>👤 Mon Profil, Société & Contrat</h3>
+          <span class="badge badge-info" id="profilCompletBadge">--</span>
+        </div>
+        <p class="small muted mt-8">
+          Remplit automatiquement vos PDF Prud'hommes, compare votre contrat au temps réellement travaillé et se sauvegarde dans <code>profil_utilisateur.json</code> sur votre Google Drive (sans jamais exporter votre PIN ni vos clés).
+        </p>
+
+        <div class="form-grid mt-12">
+          <h4>Identité (Demandeur)</h4>
+          <label class="field">
+            <span>Nom et Prénom</span>
+            <input type="text" id="profNom" class="input" placeholder="Ex : Hamid HOUSSAINI" />
+          </label>
+          <label class="field">
+            <span>Adresse postale (optionnelle)</span>
+            <input type="text" id="profAdresse" class="input" placeholder="Ex : 12 Rue..., 93140 Bondy" />
+          </label>
+          <div class="row-2">
+            <label class="field">
+              <span>Téléphone</span>
+              <input type="tel" id="profTel" class="input" placeholder="06 ..." />
+            </label>
+            <label class="field">
+              <span>E-mail</span>
+              <input type="email" id="profEmail" class="input" placeholder="nom@email.fr" />
+            </label>
+          </div>
+          <div class="row-2">
+            <label class="field">
+              <span>Poste occupé</span>
+              <input type="text" id="profPoste" class="input" placeholder="Ex : Employé polyvalent" />
+            </label>
+            <label class="field">
+              <span>Date d'embauche</span>
+              <input type="date" id="profDateEmbauche" class="input" />
+            </label>
+          </div>
+
+          <hr class="sep" />
+          <h4>Société (Défendeur) & Lieu de travail</h4>
+          <label class="field">
+            <span>Nom de la société</span>
+            <input type="text" id="profEntNom" class="input" placeholder="Ex : SAS TANGER MARCHE" />
+          </label>
+          <label class="field">
+            <span>Adresse de l'établissement</span>
+            <input type="text" id="profEntAdresse" class="input" placeholder="Adresse complète" />
+          </label>
+          <div class="row-2">
+            <label class="field">
+              <span>SIRET / RCS (optionnel)</span>
+              <input type="text" id="profEntSiret" class="input" placeholder="Ex : RCS Bobigny..." />
+            </label>
+            <label class="field">
+              <span>Conseil de Prud'hommes</span>
+              <input type="text" id="profCph" class="input" placeholder="CPH de Bobigny" />
+            </label>
+          </div>
+          <div class="row-2">
+            <label class="field">
+              <span>Latitude site</span>
+              <input type="number" step="0.000001" id="profGpsLat" class="input input-sm" />
+            </label>
+            <label class="field">
+              <span>Longitude site</span>
+              <input type="number" step="0.000001" id="profGpsLon" class="input input-sm" />
+            </label>
+          </div>
+          <button type="button" id="btnSetCurrentSiteGps" class="btn btn-sm btn-slate btn-block">
+            📍 Définir ma position GPS actuelle comme lieu de travail
+          </button>
+
+          <hr class="sep" />
+          <h4>Contrat de travail</h4>
+          <div class="row-2">
+            <label class="field">
+              <span>Type de contrat</span>
+              <select id="profTypeContrat" class="input">
+                <option value="CDI">CDI</option>
+                <option value="CDD">CDD</option>
+                <option value="Temps partiel">Temps partiel</option>
+                <option value="Intérim">Intérim</option>
+                <option value="Apprentissage">Apprentissage</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Base hebdo contrat (h)</span>
+              <select id="profHeuresPreset" class="input">
+                <option value="35">35 h (Temps plein légal)</option>
+                <option value="39">39 h (4h sup incluses)</option>
+                <option value="30">30 h (Temps partiel)</option>
+                <option value="24">24 h (Temps partiel)</option>
+                <option value="custom">Autre durée...</option>
+              </select>
+            </label>
+          </div>
+          <div class="row-3">
+            <label class="field">
+              <span>Heures / sem</span>
+              <input type="number" step="0.5" min="1" max="48" id="profHeuresContrat" class="input input-sm" />
+            </label>
+            <label class="field">
+              <span>Jours / sem</span>
+              <input type="number" min="1" max="7" id="profJoursContrat" class="input input-sm" />
+            </label>
+            <label class="field">
+              <span>Pause (min)</span>
+              <input type="number" min="0" max="180" step="5" id="profPauseContrat" class="input input-sm" />
+            </label>
+          </div>
+          <div class="small muted">Jours de repos contractuels : réglables en 1 clic dans l'onglet 📅 Agenda (synchronisés automatiquement).</div>
+        </div>
+
+        <button type="button" id="btnSaveProfil" class="btn btn-emerald btn-block mt-12">
+          💾 Enregistrer Profil & Contrat (+ Sync Drive)
+        </button>
       </div>
 
       <!-- Bloc Rappels & Géofencing 200 m -->

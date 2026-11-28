@@ -93,6 +93,7 @@ let filterTop3Only = false;
 let modalSelectedDate = null;
 let actionLock = false;
 let lastReminderSyncInfo = null;
+let lastBatteryState = null; // { level, charging }
 
 const SERVICE_ACTIONS = new Set([
   ACTIONS.ENTREE,
@@ -544,7 +545,46 @@ async function renderSyncHeader() {
   $('syncQueueBadge').textContent = `${counts.pendingEvents} ptg · ${counts.pendingPhotos} ph en attente`;
 }
 
+function renderBatteryBanner() {
+  const box = $('batteryWarnBox');
+  if (!box) return;
+  if (!lastBatteryState || lastBatteryState.charging || lastBatteryState.level > 0.15) {
+    box.classList.add('hidden');
+    return;
+  }
+  const etat = obtenirEtatJournee(currentEvents, todayParisDate());
+  if (!etat.aEntree || etat.estCloturee) {
+    box.classList.add('hidden');
+    return;
+  }
+  const pct = Math.round(lastBatteryState.level * 100);
+  box.innerHTML = `
+    <div class="card-header">
+      <h3>🔋 Batterie faible (${pct} %) — Journée encore ouverte</h3>
+      <span class="badge badge-err">Sécurité</span>
+    </div>
+    <p class="small mt-8">
+      Pensez à faire une <strong>photo + GPS de sécurité</strong> maintenant avant une éventuelle coupure du téléphone. Si la sortie est manquée, vous pourrez la régulariser proprement via <strong>🛠️ Régulariser</strong> après recharge.
+    </p>
+  `;
+  box.classList.remove('hidden');
+}
+
+function initBatteryMonitor() {
+  if (typeof navigator === 'undefined' || typeof navigator.getBattery !== 'function') return;
+  navigator.getBattery().then((bat) => {
+    const syncBat = () => {
+      lastBatteryState = { level: bat.level, charging: bat.charging };
+      renderBatteryBanner();
+    };
+    syncBat();
+    bat.addEventListener('levelchange', syncBat);
+    bat.addEventListener('chargingchange', syncBat);
+  }).catch(() => {});
+}
+
 function renderPointerTab() {
+  renderBatteryBanner();
   const today = todayParisDate();
   const etat = obtenirEtatJournee(currentEvents, today);
   const hourNow = Number(nowParisISO().slice(11, 13));
@@ -826,11 +866,62 @@ function renderChiffrageTab() {
   const bilan = auditerEtChiffrerCreances(currentEvents, {
     tauxHoraireBrut: currentSettings.tauxHoraireBrut,
     salaireMensuelBrut: currentSettings.salaireMensuelBrut,
-    anneesArrieres: currentSettings.anneesArrieres
+    anneesArrieres: currentSettings.anneesArrieres,
+    heuresContratHebdo: currentSettings.heuresContratHebdo,
+    joursTravailContrat: currentSettings.joursTravailContrat,
+    joursReposHebdo: currentSettings.joursReposHebdo,
+    typeContrat: currentSettings.typeContrat
   });
 
   $('chifTotalGlobal').textContent = `${bilan.totaux.totalGlobal.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} €`;
-  $('chifPeriodeLabel').textContent = bilan.arrieres.libellePeriode;
+  $('chifPeriodeLabel').textContent = `${bilan.arrieres.libellePeriode} • Contrat ${bilan.parametres.typeContrat} ${bilan.parametres.heuresContratHebdo}h`;
+
+  // Comparaison Contrat vs Réel + État de complétude du dossier
+  const cmpBox = $('chifContratBox');
+  const cmp = bilan.comparaisonContrat;
+  if (cmpBox && cmp) {
+    const anomaliesCount = detecterAnomalies(currentEvents, currentSettings.joursReposHebdo).length;
+    const profilOk = Boolean(currentSettings.salarieNom && currentSettings.entrepriseNom);
+    const coordsOk = Boolean(currentSettings.salarieAdresse || currentSettings.salarieTelephone || currentSettings.salarieEmail);
+    const driveOk = Boolean(currentSettings.driveScriptUrl && currentSettings.driveSecretToken);
+    cmpBox.innerHTML = `
+      <div class="poste-row">
+        <div>
+          <div class="timeline-action">📄 Contrat : ${cmp.typeContrat} — ${cmp.heuresContratHebdo} h / ${cmp.joursTravailContrat} j par sem.</div>
+          <div class="small muted">Réel constaté : ${cmp.moyHeuresSemaineReelle.toFixed(2)} h/sem en moyenne (écart : +${cmp.ecartHeuresSemaine.toFixed(2)} h/sem)</div>
+        </div>
+        <span class="badge ${cmp.ecartHeuresSemaine > 0 ? 'badge-err' : 'badge-ok'}">+${cmp.ecartHeuresSemaine.toFixed(1)}h</span>
+      </div>
+      <div class="poste-row">
+        <div>
+          <div class="timeline-action">📆 Jours travaillés au-delà du contrat (> ${cmp.joursTravailContrat} j/sem)</div>
+          <div class="small muted">Dont ${cmp.nbJoursTravaillesSurRepos} journée(s) travaillée(s) sur un jour de repos contractuel</div>
+        </div>
+        <span class="badge ${cmp.nbSemainesDepJoursContrat > 0 ? 'badge-warn' : 'badge-ok'}">${cmp.nbSemainesDepJoursContrat} sem.</span>
+      </div>
+      ${cmp.estTempsPartiel ? `
+        <div class="poste-row">
+          <div>
+            <div class="timeline-action">⚠️ Temps partiel : seuil temps plein (35 h) atteint</div>
+            <div class="small muted">Art. L. 3123-9 C. Trav. — Heures complémentaires constatées : ${cmp.heuresComplementairesEchantillon.toFixed(2)} h</div>
+          </div>
+          <span class="badge ${cmp.nbSemainesRequalifTempsPlein > 0 ? 'badge-err' : 'badge-info'}">${cmp.nbSemainesRequalifTempsPlein} sem.</span>
+        </div>
+      ` : ''}
+      <div class="poste-row">
+        <div>
+          <div class="timeline-action">✅ État du dossier</div>
+          <div class="small muted">
+            ${profilOk ? '✅' : '⚠️'} Société/Contrat •
+            ${coordsOk ? '✅' : '💡'} Coordonnées perso •
+            ${anomaliesCount === 0 ? '✅' : '⚠️'} ${anomaliesCount} anomalie(s) •
+            ${driveOk ? '✅' : '⚠️'} Drive
+          </div>
+        </div>
+        <span class="badge ${profilOk && coordsOk && anomaliesCount === 0 && driveOk ? 'badge-ok' : 'badge-info'}">${profilOk && coordsOk && anomaliesCount === 0 && driveOk ? 'Prêt' : 'À affiner'}</span>
+      </div>
+    `;
+  }
 
   $('chifPostesList').innerHTML = bilan.postes.map((p) => `
     <div class="poste-row">
@@ -886,6 +977,40 @@ async function renderSyncTab() {
   $('driveUrlInput').value = currentSettings.driveScriptUrl || '';
   $('driveTokenInput').value = currentSettings.driveSecretToken || '';
   $('btnDisablePin').classList.toggle('hidden', !currentSettings.pinHash);
+
+  // Profil Utilisateur, Société & Contrat
+  $('profNom').value = currentSettings.salarieNom || '';
+  $('profAdresse').value = currentSettings.salarieAdresse || '';
+  $('profTel').value = currentSettings.salarieTelephone || '';
+  $('profEmail').value = currentSettings.salarieEmail || '';
+  $('profPoste').value = currentSettings.salariePoste || '';
+  $('profDateEmbauche').value = currentSettings.dateEmbauche || '';
+  $('profEntNom').value = currentSettings.entrepriseNom || '';
+  $('profEntAdresse').value = currentSettings.entrepriseAdresse || '';
+  $('profEntSiret').value = currentSettings.entrepriseSiret || '';
+  $('profCph').value = currentSettings.tribunalCph || '';
+  $('profGpsLat').value = Number(currentSettings.gpsLat || 48.9065).toFixed(6);
+  $('profGpsLon').value = Number(currentSettings.gpsLon || 2.4864).toFixed(6);
+  $('profTypeContrat').value = currentSettings.typeContrat || 'CDI';
+  const hCtr = Number(currentSettings.heuresContratHebdo || 35);
+  $('profHeuresContrat').value = String(hCtr);
+  $('profHeuresPreset').value = ['35', '39', '30', '24'].includes(String(hCtr)) ? String(hCtr) : 'custom';
+  $('profJoursContrat').value = String(Number(currentSettings.joursTravailContrat || 5));
+  $('profPauseContrat').value = String(Number(currentSettings.pauseContratMin ?? 60));
+
+  const filledFields = [
+    currentSettings.salarieNom,
+    currentSettings.salarieAdresse,
+    currentSettings.salarieTelephone,
+    currentSettings.salarieEmail,
+    currentSettings.entrepriseNom,
+    currentSettings.typeContrat
+  ].filter(Boolean).length;
+  const pBadge = $('profilCompletBadge');
+  if (pBadge) {
+    pBadge.textContent = `${filledFields}/6 infos`;
+    pBadge.className = `badge ${filledFields >= 5 ? 'badge-ok' : 'badge-info'}`;
+  }
 
   // Réglages Rappels & Géofencing 200 m
   $('cfgRappelsActifs').checked = currentSettings.rappelsActifs !== false;
@@ -1048,6 +1173,59 @@ function bindEvents() {
   });
   $('btnSubmitReg').addEventListener('click', soumettreRegularisation);
 
+  // Profil Utilisateur, Société & Contrat
+  $('profHeuresPreset').addEventListener('change', (e) => {
+    if (e.target.value !== 'custom') {
+      $('profHeuresContrat').value = e.target.value;
+    }
+  });
+  $('profHeuresContrat').addEventListener('input', (e) => {
+    const v = String(e.target.value);
+    $('profHeuresPreset').value = ['35', '39', '30', '24'].includes(v) ? v : 'custom';
+  });
+  $('btnSetCurrentSiteGps').addEventListener('click', async () => {
+    showToast('⏳ Lecture de votre position GPS actuelle...', 'info', 6000);
+    const gps = await obtenirPositionGPS(10000);
+    if (!gps) {
+      showToast('Impossible de capter le GPS. Activez la localisation.', 'error');
+      return;
+    }
+    $('profGpsLat').value = gps.lat.toFixed(6);
+    $('profGpsLon').value = gps.lon.toFixed(6);
+    showToast(`📍 Position captée (${gps.lat.toFixed(5)}, ${gps.lon.toFixed(5)}). Cliquez sur Enregistrer Profil.`, 'success', 4500);
+  });
+  $('btnSaveProfil').addEventListener('click', async () => {
+    const patch = {
+      salarieNom: $('profNom').value.trim() || SALARIE_NOM,
+      salarieAdresse: $('profAdresse').value.trim(),
+      salarieTelephone: $('profTel').value.trim(),
+      salarieEmail: $('profEmail').value.trim(),
+      salariePoste: $('profPoste').value.trim(),
+      dateEmbauche: $('profDateEmbauche').value.trim(),
+      entrepriseNom: $('profEntNom').value.trim() || currentSettings.entrepriseNom,
+      entrepriseAdresse: $('profEntAdresse').value.trim(),
+      entrepriseSiret: $('profEntSiret').value.trim(),
+      tribunalCph: $('profCph').value.trim() || "Conseil de Prud'hommes de Bobigny",
+      gpsLat: Number($('profGpsLat').value) || currentSettings.gpsLat,
+      gpsLon: Number($('profGpsLon').value) || currentSettings.gpsLon,
+      typeContrat: $('profTypeContrat').value || 'CDI',
+      heuresContratHebdo: Math.max(1, Math.min(48, Number($('profHeuresContrat').value) || 35)),
+      joursTravailContrat: Math.max(1, Math.min(7, Number($('profJoursContrat').value) || 5)),
+      pauseContratMin: Math.max(0, Math.min(180, Number($('profPauseContrat').value) || 60))
+    };
+    await saveSettings(patch);
+    await refreshAll();
+    showToast('✅ Profil & Contrat enregistrés localement !', 'success', 3500);
+    if (currentSettings.autoSyncDrive && currentSettings.driveScriptUrl && currentSettings.driveSecretToken) {
+      synchroniserVersGoogleDrive().then(async (res) => {
+        if (res.ok) {
+          await refreshAll();
+          showToast('☁️ Profil & Contrat sauvegardés dans profil_utilisateur.json sur Drive !', 'success', 4000);
+        }
+      }).catch(() => {});
+    }
+  });
+
   // Réglages Rappels & Géofencing 200 m
   $('btnSaveComfortCfg').addEventListener('click', async () => {
     const rappelsActifs = $('cfgRappelsActifs').checked;
@@ -1177,7 +1355,11 @@ function bindEvents() {
   $('btnModalDayPdf').addEventListener('click', async () => {
     if (!modalSelectedDate) return;
     showToast('Génération du PDF du jour...', 'info');
-    const blob = await buildRapportPointagePdfBlob(currentEvents, { dateCible: modalSelectedDate, includePhotos: true });
+    const blob = await buildRapportPointagePdfBlob(currentEvents, {
+      dateCible: modalSelectedDate,
+      includePhotos: true,
+      settings: currentSettings
+    });
     await exporterPdfDirect(blob, `Rapport_Pointage_${modalSelectedDate}.pdf`);
   });
   $('btnModalDayDelete').addEventListener('click', async () => {
@@ -1211,8 +1393,12 @@ function bindEvents() {
     const blob = await buildChiffragePdfBlob(currentEvents, {
       tauxHoraireBrut: currentSettings.tauxHoraireBrut,
       salaireMensuelBrut: currentSettings.salaireMensuelBrut,
-      anneesArrieres: currentSettings.anneesArrieres
-    });
+      anneesArrieres: currentSettings.anneesArrieres,
+      heuresContratHebdo: currentSettings.heuresContratHebdo,
+      joursTravailContrat: currentSettings.joursTravailContrat,
+      joursReposHebdo: currentSettings.joursReposHebdo,
+      typeContrat: currentSettings.typeContrat
+    }, currentSettings);
     await exporterPdfDirect(blob, `Piece_4_Chiffrage_Prudhommes_${currentSettings.anneesArrieres}ans.pdf`);
   });
 
@@ -1289,7 +1475,8 @@ function bindEvents() {
       });
       await refreshAll();
       const extraFail = res.photosEchouees ? ` (${res.photosEchouees} photo(s) à réessayer)` : '';
-      const msg = `✅ Restauration terminée : ${res.eventsRestaures} pointage(s) et ${res.photosRestaurees} photo(s) récupérés${extraFail}.`;
+      const extraProf = res.profilRestaure ? ' + profil & contrat restaurés' : '';
+      const msg = `✅ Restauration terminée : ${res.eventsRestaures} pointage(s) et ${res.photosRestaurees} photo(s) récupérés${extraProf}${extraFail}.`;
       $('syncStatusBox').textContent = msg;
       showToast(msg, 'success', 5000);
     } catch (err) {
@@ -1310,13 +1497,13 @@ function bindEvents() {
 
   $('btnExportRapportPdf').addEventListener('click', async () => {
     showToast('Génération du rapport PDF global...', 'info');
-    const blob = await buildRapportPointagePdfBlob(currentEvents, { includePhotos: false });
+    const blob = await buildRapportPointagePdfBlob(currentEvents, { includePhotos: false, settings: currentSettings });
     await exporterPdfDirect(blob, `Rapport_Prudhommes_${todayParisDate()}.pdf`);
   });
 
   $('btnExportTop3Pdf').addEventListener('click', async () => {
     showToast('Génération de la synthèse Top 3 PDF...', 'info');
-    const blob = await buildTop3PdfBlob(currentEvents, currentSettings.joursReposHebdo);
+    const blob = await buildTop3PdfBlob(currentEvents, currentSettings.joursReposHebdo, currentSettings);
     await exporterPdfDirect(blob, `Synthese_Top3_Preuves_${todayParisDate()}.pdf`);
   });
 
@@ -1440,7 +1627,7 @@ async function init() {
   tickClock();
   setInterval(tickClock, 1000);
 
-  // Auto-récupération intelligente depuis Google Drive au démarrage (fusion sans perte)
+  // Auto-récupération + auto-envoi des pointages hors-ligne en attente au démarrage
   const autoPullFromDrive = () => {
     if (!currentSettings?.driveScriptUrl || !currentSettings?.driveSecretToken) return;
     synchroniserRegistreAutoAuDemarrage().then(async (res) => {
@@ -1448,8 +1635,20 @@ async function init() {
         await refreshAll();
         showToast(`☁️ Registre mis à jour depuis Google Drive (+${res.addedFromRemote} pointage(s)).`, 'info', 4000);
       }
+      if (currentSettings?.autoSyncDrive) {
+        const counts = await getPendingSyncCounts();
+        if (counts.pendingEvents + counts.pendingPhotos > 0) {
+          const pushRes = await synchroniserVersGoogleDrive();
+          if (pushRes?.ok) {
+            await refreshAll();
+            showToast('☁️ Pointages hors-ligne en attente transférés automatiquement sur Drive !', 'success', 4000);
+          }
+        }
+      }
     }).catch(() => {});
   };
+
+  initBatteryMonitor();
 
   // Vérification PIN local si activé
   if (currentSettings.pinHash && currentSettings.pinSalt) {
