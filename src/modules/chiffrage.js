@@ -4,7 +4,8 @@
  */
 
 import { calculerSyntheseJournee } from './audit.js';
-import { getISOWeekInfo } from './constants.js';
+import { getISOWeekInfo, weekdayMondayZero } from './constants.js';
+import { parseTimestampMs } from './csv_io.js';
 
 const round2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
 
@@ -25,11 +26,47 @@ export function auditerEtChiffrerCreances(events, { tauxHoraireBrut = 12.0, sala
 
   const semaines = new Map();
   let totalHeuresGlobal = 0;
+  const joursDep10h = [];
+  const violationsRepos11h = [];
+  const dimanchesTravailles = [];
+  let prevSortieMs = null;
+  let prevSortieDate = null;
+  let prevSortieHeure = '';
 
   for (const [dStr, evs] of [...parDate.entries()].sort()) {
     const synth = calculerSyntheseJournee(evs);
     const hTrav = synth.dureeDecimale || 0;
     const { key, week } = getISOWeekInfo(dStr);
+    if (hTrav > 10) {
+      joursDep10h.push({ date: dStr, heures: round2(hTrav), depassement: round2(hTrav - 10) });
+    }
+    if (hTrav > 0 && weekdayMondayZero(dStr) === 6) {
+      dimanchesTravailles.push({ date: dStr, heures: round2(hTrav) });
+    }
+
+    const entreeMs = /^\d{2}:\d{2}/.test(synth.heureEntree || '') ? parseTimestampMs(`${dStr} ${synth.heureEntree}`) : 0;
+    if (prevSortieMs && entreeMs > prevSortieMs) {
+      const reposH = (entreeMs - prevSortieMs) / 3600000;
+      const dayDiff = Math.round((parseTimestampMs(`${dStr} 12:00:00`) - parseTimestampMs(`${prevSortieDate} 12:00:00`)) / 86400000);
+      if (dayDiff === 1 && reposH > 0 && reposH < 11) {
+        violationsRepos11h.push({
+          dateVeille: prevSortieDate,
+          sortieVeille: prevSortieHeure.slice(0, 5),
+          dateLendemain: dStr,
+          entreeLendemain: synth.heureEntree.slice(0, 5),
+          reposHeures: round2(reposH),
+          manqueHeures: round2(11 - reposH)
+        });
+      }
+    }
+    if (/^\d{2}:\d{2}/.test(synth.heureSortie || '')) {
+      prevSortieMs = parseTimestampMs(`${dStr} ${synth.heureSortie}`);
+      prevSortieDate = dStr;
+      prevSortieHeure = synth.heureSortie;
+    } else {
+      prevSortieMs = null;
+      prevSortieDate = null;
+    }
     if (!semaines.has(key)) {
       semaines.set(key, {
         key,
@@ -116,12 +153,43 @@ export function auditerEtChiffrerCreances(events, { tauxHoraireBrut = 12.0, sala
   const totalDommagesInterets = round2(di48h + diRepos);
   const totalGlobal = round2(totalRappelsEtCp + travailDissimule + totalDommagesInterets + art700);
 
+  // Infractions Code du Travail & Contrepartie Obligatoire en Repos (COR > 220h/an)
+  const hsAnnuellesEstimees = round2((moySup25 + moySup50) * 47);
+  const depassementContingentAn = round2(Math.max(0, hsAnnuellesEstimees - 220));
+  const corHeures50 = estProjection
+    ? round2(depassementContingentAn * 0.50 * anneesArrieres)
+    : round2(Math.max(0, (echantillonSup25 + echantillonSup50) - 220) * 0.50);
+  const corMontant50 = round2(corHeures50 * taux * 1.10);
+  const corMontant100 = round2(corMontant50 * 2);
+
   return {
     parametres: {
       tauxHoraireBase: taux,
       salaireMensuelBrut: salaire,
       tauxSup25: taux25,
       tauxSup50: taux50
+    },
+    infractionsCodeTravail: {
+      depassement10hJour: {
+        nbJours: joursDep10h.length,
+        maxHeures: joursDep10h.length ? Math.max(...joursDep10h.map((x) => x.heures)) : 0,
+        jours: joursDep10h
+      },
+      violationRepos11h: {
+        nbCas: violationsRepos11h.length,
+        cas: violationsRepos11h
+      },
+      dimanchesTravailles: {
+        nbDimanches: dimanchesTravailles.length,
+        dates: dimanchesTravailles.map((x) => x.date)
+      },
+      contingent220hCor: {
+        hsAnnuellesEstimees,
+        depassementAnnuel: depassementContingentAn,
+        corHeures50,
+        corMontant50AvecCp: corMontant50,
+        corMontant100AvecCp: corMontant100
+      }
     },
     arrieres: {
       annees: anneesArrieres,

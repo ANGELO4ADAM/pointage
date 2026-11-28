@@ -3,7 +3,7 @@
  * Compatibles à 100 % avec le registre pointage.csv existant.
  */
 
-export const APP_VERSION = '1.3.0';
+export const APP_VERSION = '1.3.1';
 export const TIMEZONE_PARIS = 'Europe/Paris';
 
 export const SALARIE_NOM = 'Hamid HOUSSAINI';

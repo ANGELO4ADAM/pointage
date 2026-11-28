@@ -311,7 +311,32 @@ export async function buildChiffragePdfBlob(events, params) {
     y += 10;
   }
 
-  y += 6;
+  y += 5;
+  const inf = bilan.infractionsCodeTravail;
+  if (inf) {
+    doc.setFillColor(255, 251, 235);
+    doc.setDrawColor(245, 158, 11);
+    doc.rect(12, y, 186, 22, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.8);
+    doc.setTextColor(180, 83, 9);
+    doc.text('INFRACTIONS COMPLEMENTAIRES DETECTEES (MOBILISABLES PAR L\'AVOCAT) :', 15, y + 5);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.3);
+    doc.setTextColor(30, 41, 59);
+    doc.text(
+      cleanPdfText(`- Depassement > 10h/jour (L.3121-18) : ${inf.depassement10hJour.nbJours} jour(s) (max ${inf.depassement10hJour.maxHeures.toFixed(2)}h)  |  Repos < 11h (L.3131-1) : ${inf.violationRepos11h.nbCas} cas  |  Dimanches : ${inf.dimanchesTravailles.nbDimanches}`),
+      15,
+      y + 11.5
+    );
+    doc.text(
+      cleanPdfText(`- Contingent 220h/an & COR (L.3121-30) : ${inf.contingent220hCor.corHeures50.toFixed(1)}h de COR (50%, <=20 sal.) = +${inf.contingent220hCor.corMontant50AvecCp.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} EUR (CP inclus)`),
+      15,
+      y + 17.5
+    );
+    y += 26;
+  }
+
   doc.setFillColor(240, 253, 244);
   doc.setDrawColor(134, 239, 172);
   doc.rect(12, y, 186, 13, 'FD');

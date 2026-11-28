@@ -841,6 +841,45 @@ function renderChiffrageTab() {
       <div class="poste-amount">${p.montant.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} €</div>
     </div>
   `).join('');
+
+  const inf = bilan.infractionsCodeTravail;
+  const infBox = $('chifInfractionsList');
+  if (infBox && inf) {
+    const c10 = inf.depassement10hJour;
+    const c11 = inf.violationRepos11h;
+    const cDim = inf.dimanchesTravailles;
+    const cCor = inf.contingent220hCor;
+    infBox.innerHTML = `
+      <div class="poste-row">
+        <div>
+          <div class="timeline-action">⏱️ Dépassement > 10 h / jour (Art. L. 3121-18)</div>
+          <div class="small muted">${c10.nbJours > 0 ? `Max constaté : ${c10.maxHeures.toFixed(2)} h` : 'Aucun dépassement > 10h constaté'}</div>
+        </div>
+        <span class="badge ${c10.nbJours > 0 ? 'badge-err' : 'badge-ok'}">${c10.nbJours} jour(s)</span>
+      </div>
+      <div class="poste-row">
+        <div>
+          <div class="timeline-action">🌙 Repos quotidien < 11 h (Art. L. 3131-1)</div>
+          <div class="small muted">${c11.nbCas > 0 ? `Ex : ${c11.cas[0].dateVeille} (${c11.cas[0].sortieVeille}) ➔ ${c11.cas[0].dateLendemain} (${c11.cas[0].entreeLendemain}) = ${c11.cas[0].reposHeures}h` : 'Repos minimal 11h respecté sur l’échantillon'}</div>
+        </div>
+        <span class="badge ${c11.nbCas > 0 ? 'badge-err' : 'badge-ok'}">${c11.nbCas} cas</span>
+      </div>
+      <div class="poste-row">
+        <div>
+          <div class="timeline-action">📅 Dimanches travaillés (Art. L. 3132-3)</div>
+          <div class="small muted">Journées effectives constatées un dimanche</div>
+        </div>
+        <span class="badge ${cDim.nbDimanches > 0 ? 'badge-warn' : 'badge-ok'}">${cDim.nbDimanches} dim.</span>
+      </div>
+      <div class="poste-row">
+        <div>
+          <div class="timeline-action">⚖️ Contingent 220 h/an — COR (Art. L. 3121-30)</div>
+          <div class="small muted">${cCor.hsAnnuellesEstimees.toFixed(0)} h sup/an estimées (+${cCor.depassementAnnuel.toFixed(0)} h au-delà de 220 h) • ${cCor.corHeures50.toFixed(1)} h COR (50 % ≤20 sal.)</div>
+        </div>
+        <div class="poste-amount">+${cCor.corMontant50AvecCp.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} €</div>
+      </div>
+    `;
+  }
 }
 
 async function renderSyncTab() {
