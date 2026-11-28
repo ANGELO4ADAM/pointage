@@ -5,21 +5,17 @@
  * À copier-coller sur https://script.google.com avec votre compte Gmail personnel.
  *
  * Étapes rapides :
- * 1. Ouvrez https://script.google.com ➔ "Nouveau projet".
+ * 1. Ouvrez https://script.google.com ➔ votre projet "Pointage Drive Sync".
  * 2. Remplacez tout le contenu par ce fichier.
- * 3. Modifiez SECRET_TOKEN ci-dessous avec la clé secrète générée dans votre APK.
- * 4. Cliquez sur "Déployer" ➔ "Nouveau déploiement" ➔ Type : "Application Web".
- *    - Exécuter en tant que : "Moi"
- *    - Qui a accès : "Tout le monde" (la sécurité repose sur votre SECRET_TOKEN 256 bits)
- * 5. Copiez l'URL "https://script.google.com/macros/s/.../exec" dans l'APK.
+ * 3. Vérifiez SECRET_TOKEN ci-dessous (identique à votre APK).
+ * 4. Cliquez sur "Déployer" ➔ "Gérer les déploiements" ➔ icône crayon ➔
+ *    Version : "Nouvelle version" ➔ "Déployer" (l'URL ne change pas !).
  *
- * Arborescence créée automatiquement dans votre Google Drive :
- *   /POINTAGE_PRUDHOMMES/
- *     ├── pointage.csv
- *     ├── scellement_global.sha256
- *     ├── certificat_scellement.json
- *     ├── backups_csv/          (historique horodaté automatique avant chaque mise à jour)
- *     └── preuves_photos/       (toutes vos photos originales + horodatage serveur Google)
+ * Pour nettoyer immédiatement d'anciens doublons sur Google Drive :
+ *   - Dans l'éditeur script.google.com, sélectionnez la fonction
+ *     "nettoyerDoublonsPhotosDrive" dans la barre du haut et cliquez sur "Exécuter"
+ *   - OU lancez sur votre PC : ./.venv/bin/python3 sync_pc_drive.py --dedup-drive
+ *   (Les copies en trop sont placées dans la Corbeille Drive — réversible 30 jours.)
  * ==============================================================================
  */
 
@@ -55,15 +51,71 @@ function writeOrUpdateTextFile(folder, filename, content, mimeType) {
   return folder.createFile(filename, content, mimeType || MimeType.PLAIN_TEXT);
 }
 
+/**
+ * Nettoie les doublons de MEME NOM EXACT dans /POINTAGE_PRUDHOMMES/preuves_photos/.
+ * - Conserve toujours 1 exemplaire valide (taille maximale, puis date de création la plus ancienne).
+ * - Place uniquement les copies superflues dans la Corbeille Drive (réversible 30 jours).
+ * Peut être exécutée directement depuis l'éditeur Google Apps Script ou via l'action API.
+ */
+function nettoyerDoublonsPhotosDrive() {
+  var dirs = getRootStructure();
+  var byName = {};
+  var totalAvant = 0;
+  var it = dirs.photos.getFiles();
+  while (it.hasNext()) {
+    var f = it.next();
+    totalAvant++;
+    var name = f.getName();
+    if (!byName[name]) byName[name] = [];
+    byName[name].push(f);
+  }
+
+  var groupesDoublons = 0;
+  var misEnCorbeille = 0;
+  var nomsUniques = 0;
+
+  for (var fname in byName) {
+    if (!byName.hasOwnProperty(fname)) continue;
+    nomsUniques++;
+    var list = byName[fname];
+    if (list.length <= 1) continue;
+
+    groupesDoublons++;
+    // Garder l'exemplaire le plus fiable : non vide (taille max), puis le plus ancien (horodatage Google d'origine)
+    list.sort(function (a, b) {
+      var sizeDiff = b.getSize() - a.getSize();
+      if (sizeDiff !== 0) return sizeDiff;
+      return a.getDateCreated().getTime() - b.getDateCreated().getTime();
+    });
+
+    for (var i = 1; i < list.length; i++) {
+      list[i].setTrashed(true);
+      misEnCorbeille++;
+    }
+  }
+
+  var resume = {
+    ok: true,
+    totalAvant: totalAvant,
+    nomsUniquesConserves: nomsUniques,
+    groupesDoublonsNettoyes: groupesDoublons,
+    doublonsMisEnCorbeille: misEnCorbeille,
+    serverTimestamp: new Date().toISOString()
+  };
+  Logger.log(JSON.stringify(resume));
+  return resume;
+}
+
 function doGet() {
   return jsonResponse({
     ok: true,
-    service: 'Pointage Prudhommes Drive Sync',
+    service: 'Pointage Prudhommes Drive Sync v2 (Lock + Anti-Doublon)',
     serverTimestamp: new Date().toISOString()
   });
 }
 
 function doPost(e) {
+  var lock = null;
   try {
     var body = JSON.parse(e.postData.contents || '{}');
     if (!body.token || body.token !== SECRET_TOKEN || SECRET_TOKEN.indexOf('REMPLACER') === 0) {
@@ -77,11 +129,17 @@ function doPost(e) {
     if (action === 'ping') {
       return jsonResponse({
         ok: true,
-        message: 'Connexion Google Drive opérationnelle.',
+        message: 'Connexion Google Drive opérationnelle (anti-doublon actif).',
         folderName: ROOT_FOLDER_NAME,
         folderUrl: dirs.root.getUrl(),
         serverTimestamp: serverNow
       });
+    }
+
+    if (action === 'deduplicate_photos') {
+      lock = LockService.getScriptLock();
+      lock.waitLock(25000);
+      return jsonResponse(nettoyerDoublonsPhotosDrive());
     }
 
     if (action === 'upload_photo') {
@@ -89,17 +147,26 @@ function doPost(e) {
       if (!fname || !body.base64Data) {
         return jsonResponse({ ok: false, error: 'Nom de fichier ou données base64 manquants.' });
       }
-      // Anti-doublon : si le fichier existe déjà dans preuves_photos, ne pas dupliquer
+
+      // Verrou serveur strict pour empêcher 2 envois simultanés de créer un doublon
+      lock = LockService.getScriptLock();
+      lock.waitLock(20000);
+
       var existingIt = dirs.photos.getFilesByName(fname);
       if (existingIt.hasNext()) {
         var fEx = existingIt.next();
-        return jsonResponse({
-          ok: true,
-          alreadyExists: true,
-          fileId: fEx.getId(),
-          serverTimestamp: serverNow
-        });
+        if (fEx.getSize() > 0) {
+          return jsonResponse({
+            ok: true,
+            alreadyExists: true,
+            fileId: fEx.getId(),
+            serverTimestamp: serverNow
+          });
+        }
+        // Remplacer un éventuel fichier vide corrompu
+        fEx.setTrashed(true);
       }
+
       var decoded = Utilities.base64Decode(body.base64Data);
       var blob = Utilities.newBlob(decoded, body.mimeType || 'image/jpeg', fname);
       var created = dirs.photos.createFile(blob);
@@ -118,6 +185,9 @@ function doPost(e) {
       if (!csvContent) {
         return jsonResponse({ ok: false, error: 'Contenu pointage.csv vide.' });
       }
+      lock = LockService.getScriptLock();
+      lock.waitLock(20000);
+
       // Archive de sécurité horodatée si pointage.csv existait déjà
       var oldCsvIt = dirs.root.getFilesByName('pointage.csv');
       if (oldCsvIt.hasNext()) {
@@ -186,5 +256,9 @@ function doPost(e) {
     return jsonResponse({ ok: false, error: 'Action inconnue : ' + action });
   } catch (err) {
     return jsonResponse({ ok: false, error: String(err) });
+  } finally {
+    if (lock) {
+      try { lock.releaseLock(); } catch (eLock) {}
+    }
   }
 }
