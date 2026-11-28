@@ -1012,6 +1012,31 @@ async function renderSyncTab() {
     pBadge.className = `badge ${filledFields >= 5 ? 'badge-ok' : 'badge-info'}`;
   }
 
+  // En-tête visuel Profil + Avatar Topbar
+  const nomAffiche = currentSettings.salarieNom || SALARIE_NOM;
+  const initials = nomAffiche
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0].toUpperCase())
+    .join('') || 'PP';
+  if ($('topAvatarInitials')) $('topAvatarInitials').textContent = initials;
+  if ($('profilAvatarInitials')) $('profilAvatarInitials').textContent = initials;
+  if ($('profilHeroName')) $('profilHeroName').textContent = nomAffiche;
+  if ($('profilHeroCompany')) {
+    const postePart = currentSettings.salariePoste ? `${currentSettings.salariePoste} • ` : '';
+    $('profilHeroCompany').textContent = `${postePart}${currentSettings.entrepriseNom || ''}`;
+  }
+  if ($('profilHeroContract')) {
+    $('profilHeroContract').textContent = `${currentSettings.typeContrat || 'CDI'} • ${hCtr}h • ${Number(currentSettings.joursTravailContrat || 5)}j/sem`;
+  }
+
+  // Ouvrir la config avancée Drive uniquement si pas encore configuré
+  const driveCfgAcc = $('driveConfigDetails');
+  if (driveCfgAcc && (!currentSettings.driveScriptUrl || !currentSettings.driveSecretToken)) {
+    driveCfgAcc.open = true;
+  }
+
   // Réglages Rappels & Géofencing 200 m
   $('cfgRappelsActifs').checked = currentSettings.rappelsActifs !== false;
   $('cfgRappelEntree').value = currentSettings.rappelEntreeHeure || '09:05';
@@ -1048,20 +1073,34 @@ async function renderSyncTab() {
   $('globalShaDisplay').textContent = hashGlobal;
 }
 
+// --- NAVIGATION ENTRE LES 5 ONGLETS ---
+function switchTab(tabName) {
+  document.querySelectorAll('.nav-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.tab === tabName);
+  });
+  document.querySelectorAll('.tab-panel').forEach((p) => {
+    p.classList.toggle('active', p.id === `tab-${tabName}`);
+  });
+  $('btnTopProfil')?.classList.toggle('active', tabName === 'profil');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
 // --- ÉCOUTEURS D'ÉVÉNEMENTS ---
 function bindEvents() {
-  // Navigation 4 onglets
+  // Navigation 5 onglets + bouton avatar Profil dans la topbar
   document.querySelectorAll('.nav-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('.nav-btn').forEach((b) => b.classList.remove('active'));
-      document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
-      btn.classList.add('active');
-      $(`tab-${btn.dataset.tab}`).classList.add('active');
-    });
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   });
+  $('btnTopProfil')?.addEventListener('click', () => switchTab('profil'));
+
+  const confirmReplacePendingPhoto = () => {
+    if (!pendingPhoto) return true;
+    return confirm('Une photo/pièce est déjà en attente d’enregistrement. Voulez-vous la remplacer ? (Annulez pour cliquer sur "✅ Sceller" d’abord.)');
+  };
 
   // Caméra / Galerie
   $('btnTakePhoto').addEventListener('click', async () => {
+    if (!confirmReplacePendingPhoto()) return;
     if (isNativePlatform()) {
       try {
         const res = await capturerPhotoNative('CAMERA');
@@ -1075,6 +1114,7 @@ function bindEvents() {
   });
 
   $('btnPickGallery').addEventListener('click', async () => {
+    if (!confirmReplacePendingPhoto()) return;
     if (isNativePlatform()) {
       try {
         const res = await capturerPhotoNative('PHOTOS');
@@ -1095,8 +1135,15 @@ function bindEvents() {
   $('hiddenPhotoInput').addEventListener('change', handleFileInput);
   $('hiddenGalleryInput').addEventListener('change', handleFileInput);
   $('hiddenAttachmentInput').addEventListener('change', handleFileInput);
-  $('btnPickAttachment').addEventListener('click', () => $('hiddenAttachmentInput').click());
+  $('btnPickAttachment').addEventListener('click', () => {
+    if (!confirmReplacePendingPhoto()) return;
+    $('hiddenAttachmentInput').click();
+  });
   $('btnMotifAttach').addEventListener('click', () => $('hiddenAttachmentInput').click());
+  $('btnSavePendingPhotoNow')?.addEventListener('click', () => {
+    const act = pendingPhoto?.isPdf ? ACTIONS.PIECE_JOINTE : ACTIONS.PHOTO;
+    enregistrerPointage(act, { requirePhoto: true });
+  });
   $('btnClearPhoto').addEventListener('click', () => setPendingPhoto(null));
   $('btnCheckGpsLive').addEventListener('click', () => checkGpsLive(false));
 
@@ -1558,22 +1605,32 @@ function bindEvents() {
       });
       photosStockees++;
 
-      // Si cette photo n'est pas déjà référencée dans pointage.csv et possède une date EXIF, créer le pointage
+      // Si cette photo n'est pas déjà référencée dans pointage.csv et possède une date EXIF, créer le pointage intelligemment
       const dupHash = await hasHashInEvents(hash);
       if (!dupHash && !existingPhotoNames.has(cleanName) && exifDt) {
+        const dJour = exifDt.slice(0, 10);
+        const etatJour = obtenirEtatJournee(currentEvents, dJour);
         const hInt = Number(exifDt.slice(11, 13));
-        const act = hInt < 14 ? ACTIONS.ENTREE : ACTIONS.SORTIE;
-        await putEvent({
+        // Anti-double-clôture : si la journée a déjà Entrée/Sortie, classer en Preuve Photo !
+        let act = ACTIONS.PHOTO;
+        if (hInt < 14 && !etatJour.aEntree) {
+          act = ACTIONS.ENTREE;
+        } else if (hInt >= 14 && !etatJour.estCloturee) {
+          act = ACTIONS.SORTIE;
+        }
+        const newEv = {
           id: `${exifDt}__${act}__${hash.slice(0, 12)}`,
           dateHeure: exifDt,
-          date: exifDt.slice(0, 10),
+          date: dJour,
           action: act,
           detail: `${cleanName} - Utilisateur: ${currentSettings.salarieNom || SALARIE_NOM} (ID: ${SALARIE_ID} - Import EXIF)`,
           hash,
           photoName: cleanName,
           synced: false,
           source: 'exif_import'
-        });
+        };
+        await putEvent(newEv);
+        currentEvents.push(newEv);
         nouveauxPointages++;
       }
     }

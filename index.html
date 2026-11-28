@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no" />
-  <meta name="theme-color" content="#0f172a" />
+  <meta name="theme-color" content="#0b1220" />
   <title>Pointage Prud'hommes — Mobile</title>
   <link rel="stylesheet" href="./src/styles.css" />
 </head>
@@ -20,7 +20,7 @@
     </div>
   </div>
 
-  <!-- BARRE SUPÉRIEURE -->
+  <!-- BARRE SUPÉRIEURE ÉPURÉE -->
   <header class="topbar">
     <div class="topbar-left">
       <span class="logo-pill">🛡️</span>
@@ -34,13 +34,16 @@
         <span class="dot" id="syncDot"></span>
         <span id="syncPillText">Local</span>
       </button>
+      <button id="btnTopProfil" class="avatar-btn" title="Ouvrir Mon Profil" aria-label="Mon Profil">
+        <span id="topAvatarInitials">HH</span>
+      </button>
     </div>
   </header>
 
   <!-- ZONE DE NOTIFICATION TOAST -->
   <div id="toastBanner" class="toast hidden"></div>
 
-  <!-- CONTENU PRINCIPAL (4 ONGLETS) -->
+  <!-- CONTENU PRINCIPAL (5 ONGLETS HARMONISÉS) -->
   <main class="main-content">
 
     <!-- ==================== ONGLET 1 : POINTER ==================== -->
@@ -51,7 +54,7 @@
       <!-- Encart anomalies proactives -->
       <div id="anomaliesBox" class="card card-warning hidden"></div>
 
-      <!-- Statut du jour & Bouton Séquentiel Guidé -->
+      <!-- Carte Principale de Pointage -->
       <div class="card card-hero">
         <div class="hero-status-row">
           <span class="badge badge-info" id="todayDateBadge">--</span>
@@ -61,7 +64,7 @@
 
         <!-- Indicateur GPS / Géofencing 200 m -->
         <div class="gps-strip mt-8" id="gpsLiveBar">
-          <span class="small" id="gpsLiveText">📍 Géofencing : touchez 🔄 pour vérifier la distance au magasin</span>
+          <span class="small" id="gpsLiveText">📍 Géofencing : touchez 🔄 pour vérifier la distance</span>
           <button type="button" id="btnCheckGpsLive" class="btn btn-sm btn-slate" title="Vérifier ma distance au magasin">🔄</button>
         </div>
 
@@ -71,7 +74,10 @@
           <div id="photoPreviewPdfBadge" class="pdf-thumb hidden">📄<span>PDF</span></div>
           <div class="photo-preview-meta">
             <div id="photoPreviewInfo" class="small"></div>
-            <button type="button" id="btnClearPhoto" class="btn btn-sm btn-danger">Retirer</button>
+            <div class="photo-preview-actions">
+              <button type="button" id="btnSavePendingPhotoNow" class="btn btn-sm btn-emerald">✅ Sceller</button>
+              <button type="button" id="btnClearPhoto" class="btn btn-sm btn-outline-danger">✕</button>
+            </div>
           </div>
         </div>
 
@@ -159,7 +165,7 @@
       <!-- Filtres & Jours de repos -->
       <div class="card">
         <div class="card-header">
-          <h3>🎯 Filtre Top 3 & Repos Hebdo</h3>
+          <h3>🎯 Top 3 & Repos Hebdo</h3>
           <button type="button" id="btnFilterTop3" class="btn btn-sm btn-amber">Top 3 : OFF</button>
         </div>
         <div class="repos-chips" id="reposChips"></div>
@@ -171,31 +177,6 @@
 
     <!-- ==================== ONGLET 3 : CHIFFRAGE CPH ==================== -->
     <section id="tab-chiffrage" class="tab-panel">
-      <div class="card">
-        <h3>⚖️ Paramètres de Prescription (Art. L. 3245-1)</h3>
-        <div class="form-grid mt-12">
-          <label class="field">
-            <span>Période d'arriérés</span>
-            <select id="chifAnnees" class="input">
-              <option value="3">3 ans (Prescription triennale)</option>
-              <option value="2">2 ans (24 mois)</option>
-              <option value="1">1 an (12 mois)</option>
-              <option value="0">Période constatée seule</option>
-            </select>
-          </label>
-          <div class="row-2">
-            <label class="field">
-              <span>Salaire Brut (€/mois)</span>
-              <input type="number" step="0.01" id="chifSalaire" class="input" />
-            </label>
-            <label class="field">
-              <span>Taux Horaire (€/h)</span>
-              <input type="number" step="0.01" id="chifTaux" class="input" />
-            </label>
-          </div>
-        </div>
-      </div>
-
       <div class="card card-gold">
         <div class="small muted text-center">TOTAL GÉNÉRAL DES PRÉTENTIONS PRUD'HOMALES</div>
         <div class="big-money" id="chifTotalGlobal">0,00 €</div>
@@ -205,278 +186,357 @@
         </button>
       </div>
 
+      <!-- Paramètres de calcul (compacts) -->
+      <details class="acc-card">
+        <summary class="acc-summary">
+          <span class="acc-title">⚙️ Paramètres de calcul (Prescription & Salaire)</span>
+          <span class="acc-chevron">▾</span>
+        </summary>
+        <div class="acc-body">
+          <div class="form-grid">
+            <label class="field">
+              <span>Période d'arriérés (Art. L. 3245-1)</span>
+              <select id="chifAnnees" class="input">
+                <option value="3">3 ans (Prescription triennale)</option>
+                <option value="2">2 ans (24 mois)</option>
+                <option value="1">1 an (12 mois)</option>
+                <option value="0">Période constatée seule</option>
+              </select>
+            </label>
+            <div class="row-2">
+              <label class="field">
+                <span>Salaire Brut (€/mois)</span>
+                <input type="number" step="0.01" id="chifSalaire" class="input" />
+              </label>
+              <label class="field">
+                <span>Taux Horaire (€/h)</span>
+                <input type="number" step="0.01" id="chifTaux" class="input" />
+              </label>
+            </div>
+          </div>
+        </div>
+      </details>
+
+      <!-- Comparaison Contrat vs Réel -->
       <div class="card">
-        <h3>📋 Contrat vs Réel Constaté & État du Dossier</h3>
+        <h3>📋 Contrat vs Réel & État du Dossier</h3>
         <div id="chifContratBox" class="stack-sm mt-12"></div>
       </div>
 
-      <div class="card">
-        <h3>Détail Poste par Poste</h3>
-        <div id="chifPostesList" class="stack-sm mt-12"></div>
-      </div>
+      <!-- Détail des 7 postes -->
+      <details class="acc-card" open>
+        <summary class="acc-summary">
+          <span class="acc-title">💶 Détail Poste par Poste (7 chefs)</span>
+          <span class="acc-chevron">▾</span>
+        </summary>
+        <div class="acc-body">
+          <div id="chifPostesList" class="stack-sm"></div>
+        </div>
+      </details>
 
-      <div class="card card-warning">
-        <h3>🚨 Infractions Code du Travail & COR (Bonus Avocat)</h3>
-        <p class="small muted mt-8">
-          Contrôles automatiques complémentaires mobilisables en plus des 7 postes ci-dessus.
-        </p>
-        <div id="chifInfractionsList" class="stack-sm mt-12"></div>
-      </div>
+      <!-- Infractions Code du Travail -->
+      <details class="acc-card acc-warn">
+        <summary class="acc-summary">
+          <span class="acc-title">🚨 Infractions Code du Travail & COR (Bonus Avocat)</span>
+          <span class="acc-chevron">▾</span>
+        </summary>
+        <div class="acc-body">
+          <p class="small muted mb-8">Contrôles automatiques complémentaires mobilisables en plus des 7 postes.</p>
+          <div id="chifInfractionsList" class="stack-sm"></div>
+        </div>
+      </details>
     </section>
 
-    <!-- ==================== ONGLET 4 : EXPORTS & SYNC DRIVE ==================== -->
+    <!-- ==================== ONGLET 4 : DOSSIER (EXPORTS & DRIVE) ==================== -->
     <section id="tab-sync" class="tab-panel">
-      <!-- Bloc Google Drive -->
+      <!-- Exports Juridiques Hors-Ligne (prioritaire) -->
       <div class="card">
         <div class="card-header">
-          <h3>☁️ Synchronisation Google Drive (15 Go Gratuits)</h3>
-          <span class="badge" id="syncQueueBadge">0 en attente</span>
+          <h3>📦 Exports Juridiques & Dossier Avocat</h3>
+          <span class="badge badge-ok">SHA-256</span>
         </div>
-        <p class="small muted mt-8">
-          Synchronise automatiquement <code>pointage.csv</code>, le certificat SHA-256 et toutes vos photos dans votre dossier <strong>/POINTAGE_PRUDHOMMES/</strong> sans Google Cloud payant.
-        </p>
-
-        <div class="form-grid mt-12">
-          <label class="field">
-            <span>URL du script Google Apps Script (<code>.../exec</code>)</span>
-            <input type="url" id="driveUrlInput" class="input" placeholder="https://script.google.com/macros/s/.../exec" />
-          </label>
-          <label class="field">
-            <span>Clé Secrète 256 bits (identique dans <code>sync_drive.gs</code>)</span>
-            <div class="row-token">
-              <input type="text" id="driveTokenInput" class="input mono" placeholder="Cliquez sur Générer..." />
-              <button type="button" id="btnGenToken" class="btn btn-sm btn-slate">🔑 Générer</button>
-            </div>
-          </label>
-        </div>
-
-        <div class="row-2 mt-12">
-          <button type="button" id="btnSaveDriveCfg" class="btn btn-slate">💾 Enregistrer & Tester</button>
-          <button type="button" id="btnSyncNow" class="btn btn-emerald">☁️ Synchroniser</button>
-        </div>
-        <button type="button" id="btnRestoreDrive" class="btn btn-outline btn-block mt-8">
-          ⬇️ Restaurer tout depuis Google Drive (nouveau téléphone)
-        </button>
-        <div id="syncStatusBox" class="small muted mt-8"></div>
-      </div>
-
-      <!-- Bloc Mon Profil, Société & Contrat de Travail -->
-      <div class="card">
-        <div class="card-header">
-          <h3>👤 Mon Profil, Société & Contrat</h3>
-          <span class="badge badge-info" id="profilCompletBadge">--</span>
-        </div>
-        <p class="small muted mt-8">
-          Remplit automatiquement vos PDF Prud'hommes, compare votre contrat au temps réellement travaillé et se sauvegarde dans <code>profil_utilisateur.json</code> sur votre Google Drive (sans jamais exporter votre PIN ni vos clés).
-        </p>
-
-        <div class="form-grid mt-12">
-          <h4>Identité (Demandeur)</h4>
-          <label class="field">
-            <span>Nom et Prénom</span>
-            <input type="text" id="profNom" class="input" placeholder="Ex : Hamid HOUSSAINI" />
-          </label>
-          <label class="field">
-            <span>Adresse postale (optionnelle)</span>
-            <input type="text" id="profAdresse" class="input" placeholder="Ex : 12 Rue..., 93140 Bondy" />
-          </label>
-          <div class="row-2">
-            <label class="field">
-              <span>Téléphone</span>
-              <input type="tel" id="profTel" class="input" placeholder="06 ..." />
-            </label>
-            <label class="field">
-              <span>E-mail</span>
-              <input type="email" id="profEmail" class="input" placeholder="nom@email.fr" />
-            </label>
-          </div>
-          <div class="row-2">
-            <label class="field">
-              <span>Poste occupé</span>
-              <input type="text" id="profPoste" class="input" placeholder="Ex : Employé polyvalent" />
-            </label>
-            <label class="field">
-              <span>Date d'embauche</span>
-              <input type="date" id="profDateEmbauche" class="input" />
-            </label>
-          </div>
-
-          <hr class="sep" />
-          <h4>Société (Défendeur) & Lieu de travail</h4>
-          <label class="field">
-            <span>Nom de la société</span>
-            <input type="text" id="profEntNom" class="input" placeholder="Ex : SAS TANGER MARCHE" />
-          </label>
-          <label class="field">
-            <span>Adresse de l'établissement</span>
-            <input type="text" id="profEntAdresse" class="input" placeholder="Adresse complète" />
-          </label>
-          <div class="row-2">
-            <label class="field">
-              <span>SIRET / RCS (optionnel)</span>
-              <input type="text" id="profEntSiret" class="input" placeholder="Ex : RCS Bobigny..." />
-            </label>
-            <label class="field">
-              <span>Conseil de Prud'hommes</span>
-              <input type="text" id="profCph" class="input" placeholder="CPH de Bobigny" />
-            </label>
-          </div>
-          <div class="row-2">
-            <label class="field">
-              <span>Latitude site</span>
-              <input type="number" step="0.000001" id="profGpsLat" class="input input-sm" />
-            </label>
-            <label class="field">
-              <span>Longitude site</span>
-              <input type="number" step="0.000001" id="profGpsLon" class="input input-sm" />
-            </label>
-          </div>
-          <button type="button" id="btnSetCurrentSiteGps" class="btn btn-sm btn-slate btn-block">
-            📍 Définir ma position GPS actuelle comme lieu de travail
-          </button>
-
-          <hr class="sep" />
-          <h4>Contrat de travail</h4>
-          <div class="row-2">
-            <label class="field">
-              <span>Type de contrat</span>
-              <select id="profTypeContrat" class="input">
-                <option value="CDI">CDI</option>
-                <option value="CDD">CDD</option>
-                <option value="Temps partiel">Temps partiel</option>
-                <option value="Intérim">Intérim</option>
-                <option value="Apprentissage">Apprentissage</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>Base hebdo contrat (h)</span>
-              <select id="profHeuresPreset" class="input">
-                <option value="35">35 h (Temps plein légal)</option>
-                <option value="39">39 h (4h sup incluses)</option>
-                <option value="30">30 h (Temps partiel)</option>
-                <option value="24">24 h (Temps partiel)</option>
-                <option value="custom">Autre durée...</option>
-              </select>
-            </label>
-          </div>
-          <div class="row-3">
-            <label class="field">
-              <span>Heures / sem</span>
-              <input type="number" step="0.5" min="1" max="48" id="profHeuresContrat" class="input input-sm" />
-            </label>
-            <label class="field">
-              <span>Jours / sem</span>
-              <input type="number" min="1" max="7" id="profJoursContrat" class="input input-sm" />
-            </label>
-            <label class="field">
-              <span>Pause (min)</span>
-              <input type="number" min="0" max="180" step="5" id="profPauseContrat" class="input input-sm" />
-            </label>
-          </div>
-          <div class="small muted">Jours de repos contractuels : réglables en 1 clic dans l'onglet 📅 Agenda (synchronisés automatiquement).</div>
-        </div>
-
-        <button type="button" id="btnSaveProfil" class="btn btn-emerald btn-block mt-12">
-          💾 Enregistrer Profil & Contrat (+ Sync Drive)
-        </button>
-      </div>
-
-      <!-- Bloc Rappels & Géofencing 200 m -->
-      <div class="card">
-        <div class="card-header">
-          <h3>🔔 Rappels de Pointage & Alerte 200 m</h3>
-          <span class="badge badge-info" id="remindersBadge">--</span>
-        </div>
-        <p class="small muted mt-8">
-          Recevez des rappels automatiques sur votre téléphone (hors jours de repos) et une alerte avant de sceller si vous êtes hors du périmètre du magasin.
-        </p>
-
-        <div class="form-grid mt-12">
-          <label class="toggle-row">
-            <input type="checkbox" id="cfgRappelsActifs" />
-            <span>Activer les rappels automatiques de pointage</span>
-          </label>
-          <div class="row-3">
-            <label class="field">
-              <span>Entrée Matin</span>
-              <input type="time" id="cfgRappelEntree" class="input input-sm" />
-            </label>
-            <label class="field">
-              <span>Pause Midi</span>
-              <input type="time" id="cfgRappelPause" class="input input-sm" />
-            </label>
-            <label class="field">
-              <span>Sortie Soir</span>
-              <input type="time" id="cfgRappelSortie" class="input input-sm" />
-            </label>
-          </div>
-          <label class="toggle-row">
-            <input type="checkbox" id="cfgRappelSortie2" />
-            <span>Relance de sécurité (+20 min si journée non clôturée)</span>
-          </label>
-
-          <hr class="sep" />
-
-          <label class="toggle-row">
-            <input type="checkbox" id="cfgAlerteHorsZone" />
-            <span>Alerte si pointage hors-zone magasin (avant scellement)</span>
-          </label>
-          <label class="field">
-            <span>Rayon de géofencing autorisé (mètres)</span>
-            <input type="number" id="cfgGpsRayon" min="50" max="1000" step="10" class="input" />
-          </label>
-        </div>
-
-        <div class="row-2 mt-12">
-          <button type="button" id="btnSaveComfortCfg" class="btn btn-emerald">💾 Enregistrer</button>
-          <button type="button" id="btnTestReminder" class="btn btn-slate">🔔 Tester notif</button>
-        </div>
-        <div id="remindersStatusBox" class="small muted mt-8"></div>
-      </div>
-
-      <!-- Bloc Exports Juridiques Hors-Ligne -->
-      <div class="card">
-        <h3>📦 Exports Juridiques (Générés sur le Téléphone)</h3>
         <div class="stack-sm mt-12">
           <button type="button" id="btnExportKitZip" class="btn btn-amber btn-block">📥 Kit Avocat Complet (.ZIP + Manifeste SHA-256)</button>
-          <button type="button" id="btnExportRapportPdf" class="btn btn-primary btn-block">📄 Rapport Officiel de Pointage (.PDF)</button>
-          <button type="button" id="btnExportTop3Pdf" class="btn btn-emerald btn-block">🏆 Synthèse Top 3 Preuves Hebdo (.PDF)</button>
-          <button type="button" id="btnExportCsvRaw" class="btn btn-slate btn-block">📊 Exporter pointage.csv + scellement SHA-256</button>
+          <div class="row-2">
+            <button type="button" id="btnExportRapportPdf" class="btn btn-primary btn-compact">📄 Rapport PDF</button>
+            <button type="button" id="btnExportTop3Pdf" class="btn btn-emerald btn-compact">🏆 Top 3 PDF</button>
+          </div>
+          <button type="button" id="btnExportCsvRaw" class="btn btn-slate btn-block">📊 Exporter pointage.csv brut</button>
         </div>
         <div class="sha-box mt-12">
-          <div class="small muted">Sceau SHA-256 global actuel de pointage.csv :</div>
+          <div class="small muted">Sceau SHA-256 global de pointage.csv :</div>
           <code id="globalShaDisplay" class="mono small">--</code>
         </div>
       </div>
 
-      <!-- Bloc Reprise de l'historique existant -->
+      <!-- Sauvegarde & Synchro Google Drive -->
       <div class="card">
-        <h3>📂 Importer Votre Historique Existant</h3>
-        <p class="small muted mt-8">
-          Reprenez en 1 clic vos 471 pointages depuis <code>pointage.csv</code> ainsi que vos photos (<code>preuves_photos/</code>) ou importez de nouvelles photos prises avec l'appareil photo (horodatage EXIF automatique).
-        </p>
-        <div class="stack-sm mt-12">
-          <label class="btn btn-slate btn-block file-btn">
-            📄 Importer pointage.csv existant
-            <input type="file" id="importCsvInput" accept=".csv,text/csv,text/plain" class="hidden" />
-          </label>
-          <label class="btn btn-slate btn-block file-btn">
-            📸 Importer lot de photos (preuves_photos / EXIF)
-            <input type="file" id="importPhotosInput" accept="image/*" multiple class="hidden" />
-          </label>
+        <div class="card-header">
+          <h3>☁️ Sauvegarde Google Drive (0 €)</h3>
+          <span class="badge" id="syncQueueBadge">0 en attente</span>
+        </div>
+        <div class="row-2 mt-12">
+          <button type="button" id="btnSyncNow" class="btn btn-emerald">☁️ Synchroniser</button>
+          <button type="button" id="btnRestoreDrive" class="btn btn-outline">⬇️ Restaurer</button>
+        </div>
+        <div id="syncStatusBox" class="small muted mt-8"></div>
+
+        <details class="sub-acc mt-12" id="driveConfigDetails">
+          <summary class="sub-acc-summary">⚙️ Configuration avancée du pont Google Drive</summary>
+          <div class="form-grid mt-12">
+            <label class="field">
+              <span>URL Google Apps Script (<code>.../exec</code>)</span>
+              <input type="url" id="driveUrlInput" class="input" placeholder="https://script.google.com/macros/s/.../exec" />
+            </label>
+            <label class="field">
+              <span>Clé Secrète 256 bits</span>
+              <div class="row-token">
+                <input type="text" id="driveTokenInput" class="input mono" placeholder="Cliquez sur Générer..." />
+                <button type="button" id="btnGenToken" class="btn btn-sm btn-slate">🔑 Générer</button>
+              </div>
+            </label>
+            <button type="button" id="btnSaveDriveCfg" class="btn btn-slate btn-block">💾 Enregistrer & Tester la connexion</button>
+          </div>
+        </details>
+      </div>
+
+      <!-- Import Historique & Photos Galerie -->
+      <details class="acc-card">
+        <summary class="acc-summary">
+          <span class="acc-title">📂 Importer Historique CSV ou Photos Galerie</span>
+          <span class="acc-chevron">▾</span>
+        </summary>
+        <div class="acc-body">
+          <p class="small muted mb-8">
+            Importez un <code>pointage.csv</code> ou des photos de votre Galerie (horodatage EXIF automatique — classées en Preuve Photo si la journée est déjà pointée).
+          </p>
+          <div class="stack-sm">
+            <label class="btn btn-slate btn-block file-btn">
+              📄 Importer pointage.csv existant
+              <input type="file" id="importCsvInput" accept=".csv,text/csv,text/plain" class="hidden" />
+            </label>
+            <label class="btn btn-slate btn-block file-btn">
+              📸 Importer lot de photos (Galerie / EXIF)
+              <input type="file" id="importPhotosInput" accept="image/*" multiple class="hidden" />
+            </label>
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <!-- ==================== ONGLET 5 : PROFIL & RÉGLAGES ==================== -->
+    <section id="tab-profil" class="tab-panel">
+      <!-- Carte Résumé Profil -->
+      <div class="card profile-hero-card">
+        <div class="profile-hero-row">
+          <div class="profile-avatar-lg" id="profilAvatarInitials">HH</div>
+          <div class="profile-hero-info">
+            <div class="profile-hero-name" id="profilHeroName">Hamid HOUSSAINI</div>
+            <div class="small muted" id="profilHeroCompany">SAS TANGER MARCHE</div>
+            <div class="profile-hero-badges mt-8">
+              <span class="badge badge-info" id="profilHeroContract">CDI • 35h • 5j/sem</span>
+              <span class="badge badge-ok" id="profilCompletBadge">--</span>
+            </div>
+          </div>
         </div>
       </div>
 
-      <!-- Bloc Sécurité PIN Local -->
-      <div class="card">
-        <h3>🔐 Verrouillage PIN Local (PBKDF2-SHA256)</h3>
-        <p class="small muted mt-8">Protégez l'ouverture de l'application sur votre téléphone par un code PIN local haché (aucun mot de passe en clair).</p>
-        <div class="row-2 mt-12">
-          <input type="password" id="newPinInput" inputmode="numeric" class="input" placeholder="Nouveau PIN (ex: 4-8 chiffres)" />
-          <button type="button" id="btnSavePin" class="btn btn-slate">Activer PIN</button>
+      <!-- Accordéon 1 : Identité & Coordonnées -->
+      <details class="acc-card" open>
+        <summary class="acc-summary">
+          <span class="acc-title">👤 Identité & Coordonnées (Demandeur)</span>
+          <span class="acc-chevron">▾</span>
+        </summary>
+        <div class="acc-body">
+          <div class="form-grid">
+            <label class="field">
+              <span>Nom et Prénom</span>
+              <input type="text" id="profNom" class="input" placeholder="Ex : Hamid HOUSSAINI" />
+            </label>
+            <label class="field">
+              <span>Adresse postale</span>
+              <input type="text" id="profAdresse" class="input" placeholder="Ex : 12 Rue..., 93140 Bondy" />
+            </label>
+            <div class="row-2">
+              <label class="field">
+                <span>Téléphone</span>
+                <input type="tel" id="profTel" class="input" placeholder="06 ..." />
+              </label>
+              <label class="field">
+                <span>E-mail</span>
+                <input type="email" id="profEmail" class="input" placeholder="nom@email.fr" />
+              </label>
+            </div>
+            <div class="row-2">
+              <label class="field">
+                <span>Poste occupé</span>
+                <input type="text" id="profPoste" class="input" placeholder="Ex : Employé polyvalent" />
+              </label>
+              <label class="field">
+                <span>Date d'embauche</span>
+                <input type="date" id="profDateEmbauche" class="input" />
+              </label>
+            </div>
+          </div>
         </div>
-        <button type="button" id="btnDisablePin" class="btn btn-sm btn-outline-danger mt-8 hidden">Désactiver le code PIN</button>
-      </div>
+      </details>
+
+      <!-- Accordéon 2 : Société, Contrat & Lieu GPS -->
+      <details class="acc-card">
+        <summary class="acc-summary">
+          <span class="acc-title">🏢 Société, Contrat & Lieu de travail</span>
+          <span class="acc-chevron">▾</span>
+        </summary>
+        <div class="acc-body">
+          <div class="form-grid">
+            <label class="field">
+              <span>Nom de la société</span>
+              <input type="text" id="profEntNom" class="input" placeholder="Ex : SAS TANGER MARCHE" />
+            </label>
+            <label class="field">
+              <span>Adresse de l'établissement</span>
+              <input type="text" id="profEntAdresse" class="input" placeholder="Adresse complète" />
+            </label>
+            <div class="row-2">
+              <label class="field">
+                <span>SIRET / RCS</span>
+                <input type="text" id="profEntSiret" class="input" placeholder="RCS Bobigny..." />
+              </label>
+              <label class="field">
+                <span>Conseil de Prud'hommes</span>
+                <input type="text" id="profCph" class="input" placeholder="CPH de Bobigny" />
+              </label>
+            </div>
+
+            <hr class="sep" />
+
+            <div class="row-2">
+              <label class="field">
+                <span>Type de contrat</span>
+                <select id="profTypeContrat" class="input">
+                  <option value="CDI">CDI</option>
+                  <option value="CDD">CDD</option>
+                  <option value="Temps partiel">Temps partiel</option>
+                  <option value="Intérim">Intérim</option>
+                  <option value="Apprentissage">Apprentissage</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Base hebdo contrat</span>
+                <select id="profHeuresPreset" class="input">
+                  <option value="35">35 h (Temps plein légal)</option>
+                  <option value="39">39 h (4h sup incluses)</option>
+                  <option value="30">30 h (Temps partiel)</option>
+                  <option value="24">24 h (Temps partiel)</option>
+                  <option value="custom">Autre durée...</option>
+                </select>
+              </label>
+            </div>
+            <div class="row-3">
+              <label class="field">
+                <span>Heures / sem</span>
+                <input type="number" step="0.5" min="1" max="48" id="profHeuresContrat" class="input input-sm" />
+              </label>
+              <label class="field">
+                <span>Jours / sem</span>
+                <input type="number" min="1" max="7" id="profJoursContrat" class="input input-sm" />
+              </label>
+              <label class="field">
+                <span>Pause (min)</span>
+                <input type="number" min="0" max="180" step="5" id="profPauseContrat" class="input input-sm" />
+              </label>
+            </div>
+
+            <hr class="sep" />
+
+            <div class="row-2">
+              <label class="field">
+                <span>Latitude site</span>
+                <input type="number" step="0.000001" id="profGpsLat" class="input input-sm" />
+              </label>
+              <label class="field">
+                <span>Longitude site</span>
+                <input type="number" step="0.000001" id="profGpsLon" class="input input-sm" />
+              </label>
+            </div>
+            <button type="button" id="btnSetCurrentSiteGps" class="btn btn-sm btn-slate btn-block">
+              📍 Définir ma position GPS actuelle comme lieu de travail
+            </button>
+          </div>
+        </div>
+      </details>
+
+      <!-- Bouton Enregistrer Profil & Contrat -->
+      <button type="button" id="btnSaveProfil" class="btn btn-emerald btn-block">
+        💾 Enregistrer Profil & Contrat (+ Sync Drive)
+      </button>
+
+      <!-- Accordéon 3 : Rappels & Géofencing 200 m -->
+      <details class="acc-card">
+        <summary class="acc-summary">
+          <span class="acc-title">🔔 Rappels & Alerte Hors-Zone</span>
+          <span class="badge badge-info" id="remindersBadge">--</span>
+        </summary>
+        <div class="acc-body">
+          <div class="form-grid">
+            <label class="toggle-row">
+              <input type="checkbox" id="cfgRappelsActifs" />
+              <span>Activer les rappels automatiques de pointage</span>
+            </label>
+            <div class="row-3">
+              <label class="field">
+                <span>Entrée Matin</span>
+                <input type="time" id="cfgRappelEntree" class="input input-sm" />
+              </label>
+              <label class="field">
+                <span>Pause Midi</span>
+                <input type="time" id="cfgRappelPause" class="input input-sm" />
+              </label>
+              <label class="field">
+                <span>Sortie Soir</span>
+                <input type="time" id="cfgRappelSortie" class="input input-sm" />
+              </label>
+            </div>
+            <label class="toggle-row">
+              <input type="checkbox" id="cfgRappelSortie2" />
+              <span>Relance de sécurité (+20 min si non clôturée)</span>
+            </label>
+
+            <hr class="sep" />
+
+            <label class="toggle-row">
+              <input type="checkbox" id="cfgAlerteHorsZone" />
+              <span>Alerte si pointage hors-zone magasin</span>
+            </label>
+            <label class="field">
+              <span>Rayon autorisé (mètres)</span>
+              <input type="number" id="cfgGpsRayon" min="50" max="1000" step="10" class="input" />
+            </label>
+          </div>
+
+          <div class="row-2 mt-12">
+            <button type="button" id="btnSaveComfortCfg" class="btn btn-emerald">💾 Enregistrer</button>
+            <button type="button" id="btnTestReminder" class="btn btn-slate">🔔 Tester notif</button>
+          </div>
+          <div id="remindersStatusBox" class="small muted mt-8"></div>
+        </div>
+      </details>
+
+      <!-- Accordéon 4 : Sécurité PIN Local -->
+      <details class="acc-card">
+        <summary class="acc-summary">
+          <span class="acc-title">🔐 Verrouillage Code PIN Local</span>
+          <span class="acc-chevron">▾</span>
+        </summary>
+        <div class="acc-body">
+          <p class="small muted mb-8">Protégez l'ouverture de l'application sur votre téléphone (haché PBKDF2-SHA256, jamais envoyé sur Drive).</p>
+          <div class="row-2">
+            <input type="password" id="newPinInput" inputmode="numeric" class="input" placeholder="PIN (4-8 chiffres)" />
+            <button type="button" id="btnSavePin" class="btn btn-slate">Activer PIN</button>
+          </div>
+          <button type="button" id="btnDisablePin" class="btn btn-sm btn-outline-danger btn-block mt-8 hidden">Désactiver le code PIN</button>
+        </div>
+      </details>
     </section>
 
   </main>
@@ -557,7 +617,7 @@
 
         <label class="field">
           <span>Motif factuel de régularisation (obligatoire)</span>
-          <textarea id="regMotifInput" rows="3" class="input" placeholder="Ex : Oubli de pointer la sortie en quittant le magasin à 20h00, départ confirmé par capture / témoin..."></textarea>
+          <textarea id="regMotifInput" rows="3" class="input" placeholder="Ex : Oubli de pointer la sortie en quittant le magasin à 20h00..."></textarea>
         </label>
 
         <label class="btn btn-slate btn-block file-btn">
@@ -568,7 +628,7 @@
       </div>
 
       <div class="row-2 mt-12">
-        <button type="button" id="btnSubmitReg" class="btn btn-emerald">🔐 Sceller régularisation</button>
+        <button type="button" id="btnSubmitReg" class="btn btn-emerald">🔐 Sceller</button>
         <button type="button" id="btnCancelReg" class="btn btn-slate">Annuler</button>
       </div>
     </div>
@@ -589,7 +649,7 @@
     </div>
   </div>
 
-  <!-- BARRE DE NAVIGATION INFÉRIEURE -->
+  <!-- BARRE DE NAVIGATION INFÉRIEURE HARMONISÉE (5 ONGLETS) -->
   <nav class="bottom-nav">
     <button type="button" class="nav-btn active" data-tab="pointer">
       <span class="nav-ico">⏱️</span>
@@ -604,8 +664,12 @@
       <span>Chiffrage</span>
     </button>
     <button type="button" class="nav-btn" data-tab="sync">
-      <span class="nav-ico">☁️</span>
-      <span>Drive & PDF</span>
+      <span class="nav-ico">📄</span>
+      <span>Dossier</span>
+    </button>
+    <button type="button" class="nav-btn" data-tab="profil">
+      <span class="nav-ico">👤</span>
+      <span>Profil</span>
     </button>
   </nav>
 
