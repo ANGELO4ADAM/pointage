@@ -2066,7 +2066,7 @@ function bindOnboardingEvents() {
     try {
       const btn = $('btnOnbTestAppsScript');
       btn.disabled = true;
-      btn.textContent = '⏳ Vérification du Pont Apps Script...';
+      btn.textContent = '⏳ Vérification & détection profil existant...';
       await testerConnexionDrive(url, token);
       await saveSettings({
         driveMode: 'apps_script',
@@ -2075,9 +2075,29 @@ function bindOnboardingEvents() {
       });
       currentSettings = await getSettings();
       onbSourceMode = 'apps_script';
-      prefillOnboardingProfileForm();
-      setOnboardingStep(3);
-      showToast('✅ Pont Google Apps Script connecté !', 'success');
+
+      // Toujours vérifier et récupérer automatiquement un profil/base existant (sans jamais écraser)
+      btn.textContent = '⬇️ Récupération de votre base Google Drive...';
+      const restored = await restaurerDepuisGoogleDrive((msg) => {
+        btn.textContent = `⬇️ ${msg}`;
+      }, true);
+      await refreshAll();
+
+      if (restored.profilRestaure || restored.eventsRestaures > 0 || restored.photosRestaurees > 0) {
+        await saveSettings({ onboardingDone: true });
+        currentSettings = await getSettings();
+        $('onboardingOverlay')?.classList.add('hidden');
+        await refreshAll();
+        showToast(
+          `🎉 Profil existant récupéré ! (${restored.eventsRestaures} pointage(s), ${restored.photosRestaurees} photo(s))`,
+          'success',
+          5500
+        );
+      } else {
+        prefillOnboardingProfileForm();
+        setOnboardingStep(3);
+        showToast('✅ Pont Google Apps Script connecté ! Créez votre profil.', 'success');
+      }
     } catch (err) {
       if (errBox) {
         errBox.textContent = `❌ ${err.message || err}`;
@@ -2124,9 +2144,13 @@ function bindOnboardingEvents() {
       currentSettings = await getSettings();
       onbSourceMode = 'oauth';
 
-      // Passage à l'étape 2 : Provisioning en direct
+      // Passage à l'étape 2 : Détection / Provisioning en direct
       setOnboardingStep(2);
       $('btnOnbToStep3').disabled = true;
+      $('btnOnbToStep3').classList.remove('hidden');
+      $('btnOnbEnterRestored')?.classList.add('hidden');
+      if ($('btnOnbEnterRestored')) $('btnOnbEnterRestored').disabled = true;
+      $('btnOnbRestoreNow')?.classList.add('hidden');
       $('onbStep2Error')?.classList.add('hidden');
       $('onbExistingDbBanner')?.classList.add('hidden');
       $('onbUserDisplayName').textContent = auth.name || 'Compte Google connecté';
@@ -2151,19 +2175,54 @@ function bindOnboardingEvents() {
       onbLastProvResult = prov;
       currentSettings = await getSettings();
 
-      // Si une base existante avec pointages ou photos est détectée, proposer la restauration 1-clic
-      if (prov.existingEventsCount > 0 || prov.existingPhotosCount > 0) {
-        $('onbExistingDbTitle').textContent = `🎉 Base existante détectée : ${prov.existingEventsCount} pointage(s) & ${prov.existingPhotosCount} photo(s)`;
+      // RÈGLE ABSOLUE : si un profil ou des données existent déjà sur Google Drive,
+      // TOUJOURS tout récupérer automatiquement et ne JAMAIS proposer d'écraser / recréer un profil !
+      if (prov.hasExistingAccount) {
+        const profNom = prov.existingProfile?.salarieNom || auth.name || 'Utilisateur';
+        const profEnt = prov.existingProfile?.entrepriseNom ? ` • ${prov.existingProfile.entrepriseNom}` : '';
+        $('onbExistingDbTitle').textContent = `🎉 Profil déjà existant détecté : ${profNom}${profEnt}`;
+        $('onbExistingDbSub').textContent = `Récupération automatique complète (${prov.existingEventsCount} pointage(s), ${prov.existingPhotosCount} photo(s)) sans aucun écrasement.`;
         $('onbExistingDbBanner')?.classList.remove('hidden');
-      }
 
-      prefillOnboardingProfileForm({
-        ...(prov.existingProfile || {}),
-        googleUserName: auth.name,
-        googleUserEmail: auth.email
-      });
-      $('btnOnbToStep3').disabled = false;
-      showToast('✅ Base personnelle prête dans votre Google Drive !', 'success', 4000);
+        // Masquer le bouton "Créer mon profil" et afficher uniquement "Ouvrir mon dossier"
+        $('btnOnbToStep3').classList.add('hidden');
+        $('btnOnbEnterRestored')?.classList.remove('hidden');
+        if ($('btnOnbEnterRestored')) $('btnOnbEnterRestored').disabled = true;
+
+        const prog = $('onbRestoreProgress');
+        if (prog) {
+          prog.classList.remove('hidden');
+          prog.textContent = '⬇️ Récupération automatique de votre profil, pointages et photos...';
+        }
+
+        try {
+          const res = await restaurerDepuisGoogleDrive((msg) => {
+            if (prog) prog.textContent = `⬇️ ${msg}`;
+          }, true);
+          await saveSettings({ onboardingDone: true });
+          await refreshAll();
+          if (prog) {
+            const failNote = res.photosEchouees ? ` (${res.photosEchouees} photo(s) seront reprises à la prochaine synchro)` : '';
+            prog.textContent = `✅ Tout a été récupéré : profil ${currentSettings.salarieNom || profNom}, ${res.eventsRestaures} pointage(s) et ${res.photosRestaurees} photo(s)${failNote}.`;
+          }
+          if ($('btnOnbEnterRestored')) $('btnOnbEnterRestored').disabled = false;
+          showToast(`🎉 Profil existant et ${res.eventsRestaures} pointage(s) récupérés automatiquement !`, 'success', 5500);
+        } catch (restoreErr) {
+          if (prog) prog.textContent = `❌ Erreur pendant la récupération : ${restoreErr.message || restoreErr}`;
+          $('btnOnbRestoreNow')?.classList.remove('hidden');
+          if ($('btnOnbRestoreNow')) $('btnOnbRestoreNow').disabled = false;
+        }
+      } else {
+        // Compte Google vierge : autoriser la création du premier profil (étape 3)
+        prefillOnboardingProfileForm({
+          googleUserName: auth.name,
+          googleUserEmail: auth.email
+        });
+        $('btnOnbToStep3').classList.remove('hidden');
+        $('btnOnbToStep3').disabled = false;
+        $('btnOnbEnterRestored')?.classList.add('hidden');
+        showToast('✅ Nouvelle base créée dans votre Google Drive ! Complétez votre profil.', 'success', 4000);
+      }
     } catch (err) {
       if ($('onbStep2') && !$('onbStep2').classList.contains('hidden')) {
         $('onbStep2Error').textContent = `❌ ${err.message || err}`;
@@ -2178,33 +2237,48 @@ function bindOnboardingEvents() {
     }
   });
 
-  // Restauration 1-clic depuis l'étape 2 si base existante détectée
+  // Bouton de reprise manuelle uniquement si la récupération automatique a rencontré une coupure réseau
   $('btnOnbRestoreNow')?.addEventListener('click', async () => {
     const btn = $('btnOnbRestoreNow');
     const prog = $('onbRestoreProgress');
     try {
       btn.disabled = true;
-      btn.textContent = '⏳ Restauration en cours...';
+      btn.textContent = '⏳ Récupération en cours...';
       prog?.classList.remove('hidden');
       const res = await restaurerDepuisGoogleDrive((msg) => {
         if (prog) prog.textContent = `⬇️ ${msg}`;
       }, true);
+      await saveSettings({ onboardingDone: true });
       await refreshAll();
-      prefillOnboardingProfileForm(currentSettings);
       if (prog) {
-        prog.textContent = `✅ Restauré : ${res.eventsRestaures} pointage(s) et ${res.photosRestaurees} photo(s) !`;
+        prog.textContent = `✅ Tout a été récupéré : ${res.eventsRestaures} pointage(s) et ${res.photosRestaurees} photo(s) !`;
       }
-      btn.textContent = '✅ Données restaurées !';
-      showToast(`🎉 ${res.eventsRestaures} pointage(s) restaurés depuis votre Google Drive !`, 'success', 4500);
+      btn.classList.add('hidden');
+      if ($('btnOnbEnterRestored')) {
+        $('btnOnbEnterRestored').classList.remove('hidden');
+        $('btnOnbEnterRestored').disabled = false;
+      }
+      showToast(`🎉 ${res.eventsRestaures} pointage(s) récupérés depuis votre Google Drive !`, 'success', 4500);
     } catch (err) {
       if (prog) prog.textContent = `❌ ${err.message || err}`;
       btn.disabled = false;
-      btn.textContent = '⬇️ Réessayer la restauration';
+      btn.textContent = '🔄 Relancer la récupération';
     }
   });
 
+  // Entrée directe dans l'application après récupération automatique d'un profil existant
+  $('btnOnbEnterRestored')?.addEventListener('click', async () => {
+    await saveSettings({ onboardingDone: true });
+    $('onboardingOverlay')?.classList.add('hidden');
+    await refreshAll();
+    showToast(`👋 Bon retour ${currentSettings.salarieNom || ''} ! Votre dossier Google Drive est prêt.`, 'success', 4000);
+  });
+
   $('btnOnbBackTo1')?.addEventListener('click', () => setOnboardingStep(1));
-  $('btnOnbToStep3')?.addEventListener('click', () => setOnboardingStep(3));
+  $('btnOnbToStep3')?.addEventListener('click', () => {
+    if (onbLastProvResult?.hasExistingAccount) return;
+    setOnboardingStep(3);
+  });
   $('btnOnbBackTo2')?.addEventListener('click', () => setOnboardingStep(onbSourceMode === 'oauth' ? 2 : 1));
 
   $('btnOnbCaptureGps')?.addEventListener('click', async () => {

@@ -448,7 +448,7 @@ export async function provisionPersonalDriveDatabase(accessToken = null, onStep 
     ? 'Sous-dossier preuves_photos/ créé'
     : `Sous-dossier preuves_photos/ prêt (${existingPhotoFiles.length} pièce(s))`);
 
-  onStep('profile', 'running', 'Initialisation de profil_utilisateur.json...');
+  onStep('profile', 'running', 'Vérification d’un profil existant (profil_utilisateur.json)...');
   let profileFile = await findFileInFolder(token, 'profil_utilisateur.json', rootFolder.id);
   if (!profileFile) {
     profileFile = await findFileInFolder(token, 'profil.json', rootFolder.id);
@@ -458,27 +458,20 @@ export async function provisionPersonalDriveDatabase(accessToken = null, onStep 
     try {
       const txt = await downloadDriveText(token, profileFile.id);
       const parsed = JSON.parse(txt);
-      if (parsed && typeof parsed === 'object') existingProfile = parsed;
+      if (parsed && typeof parsed === 'object' && (parsed.salarieNom || parsed.entrepriseNom || parsed.salarieEmail)) {
+        existingProfile = parsed;
+      }
     } catch {
       existingProfile = null;
     }
-    onStep('profile', 'done', 'Profil existant détecté dans votre Google Drive');
+  }
+  if (existingProfile) {
+    onStep('profile', 'done', `Profil existant détecté (${existingProfile.salarieNom || 'utilisateur'}) — récupération automatique`);
   } else {
-    const initialProfile = extractPublicProfileFromSettings({
-      ...settings,
-      salarieNom: settings.googleUserName || settings.salarieNom || '',
-      salarieEmail: settings.googleUserEmail || settings.salarieEmail || ''
-    });
-    profileFile = await upsertDriveTextFile(token, {
-      name: 'profil_utilisateur.json',
-      parentId: rootFolder.id,
-      mimeType: 'application/json;charset=utf-8',
-      content: JSON.stringify(initialProfile, null, 2)
-    });
-    onStep('profile', 'done', 'Base profil_utilisateur.json créée dans votre Drive');
+    onStep('profile', 'done', 'Aucun profil existant — prêt pour la création de votre profil');
   }
 
-  onStep('csv', 'running', 'Initialisation du registre pointage.csv...');
+  onStep('csv', 'running', 'Vérification de la base pointage.csv...');
   let csvFile = await findFileInFolder(token, 'pointage.csv', rootFolder.id);
   let existingCsv = '';
   let existingEventsCount = 0;
@@ -486,7 +479,7 @@ export async function provisionPersonalDriveDatabase(accessToken = null, onStep 
     existingCsv = await downloadDriveText(token, csvFile.id);
     existingEventsCount = parsePointageCsv(existingCsv).length;
     onStep('csv', 'done', existingEventsCount > 0
-      ? `Registre existant détecté (${existingEventsCount} pointages)`
+      ? `Base existante détectée (${existingEventsCount} pointages)`
       : 'Registre pointage.csv prêt (0 pointage)');
   } else {
     const headerLine = `${CSV_HEADER.join(';')}\n`;
@@ -504,19 +497,21 @@ export async function provisionPersonalDriveDatabase(accessToken = null, onStep 
     driveRootFolderId: rootFolder.id,
     drivePhotosFolderId: photosFolder.id,
     driveCsvFileId: csvFile.id,
-    driveProfileFileId: profileFile.id
+    driveProfileFileId: profileFile?.id || ''
   });
 
+  const hasExistingAccount = Boolean(existingProfile) || existingEventsCount > 0 || existingPhotoFiles.length > 0;
   const folderUrl = rootFolder.webViewLink || `https://drive.google.com/drive/folders/${rootFolder.id}`;
   return {
     ok: true,
-    createdNewDatabase: rootCreated && existingEventsCount === 0,
+    hasExistingAccount,
+    createdNewDatabase: !hasExistingAccount,
     folderName,
     folderUrl,
     rootFolderId: rootFolder.id,
     photosFolderId: photosFolder.id,
     csvFileId: csvFile.id,
-    profileFileId: profileFile.id,
+    profileFileId: profileFile?.id || '',
     existingProfile,
     existingCsv,
     existingEventsCount,

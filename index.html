@@ -950,16 +950,16 @@
             </div>
           </div>
 
-          <!-- Bandeau restauration si une base existante est détectée -->
+          <!-- Bandeau récupération automatique si un profil / base existante est détecté -->
           <div id="onbExistingDbBanner" class="onb-restore-box mt-12 hidden">
-            <div class="small bold text-emerald" id="onbExistingDbTitle">🎉 Base existante détectée !</div>
+            <div class="small bold text-emerald" id="onbExistingDbTitle">🎉 Profil existant détecté !</div>
             <div class="tiny muted mt-4" id="onbExistingDbSub">
-              Nous avons retrouvé vos données sur votre Google Drive. Voulez-vous tout restaurer sur ce téléphone ?
+              Récupération automatique de votre profil, vos pointages et vos preuves photos (aucun écrasement).
             </div>
-            <button type="button" id="btnOnbRestoreNow" class="btn btn-amber-grad btn-block mt-10">
-              ⬇️ Restaurer mes pointages & photos maintenant
+            <div id="onbRestoreProgress" class="tiny text-sky mt-8">⏳ Récupération automatique en cours...</div>
+            <button type="button" id="btnOnbRestoreNow" class="btn btn-amber-grad btn-block mt-10 hidden">
+              🔄 Relancer la récupération
             </button>
-            <div id="onbRestoreProgress" class="tiny text-sky mt-6 hidden"></div>
           </div>
 
           <div id="onbStep2Error" class="alert-error hidden mt-10"></div>
@@ -967,7 +967,10 @@
           <div class="row-2 mt-12">
             <button type="button" id="btnOnbBackTo1" class="btn btn-slate">← Retour</button>
             <button type="button" id="btnOnbToStep3" class="btn btn-emerald-solid" disabled>
-              Mon Profil ➔
+              Créer mon profil ➔
+            </button>
+            <button type="button" id="btnOnbEnterRestored" class="btn btn-emerald-solid hidden" disabled>
+              🚀 Ouvrir mon dossier
             </button>
           </div>
         </div>
