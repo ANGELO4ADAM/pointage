@@ -37,7 +37,10 @@ html, body {
   max-width: 480px;
   min-height: 100vh;
   margin: 0 auto;
-  background: var(--obs-950);
+  background:
+    radial-gradient(380px 220px at 8% 0%, rgba(16, 185, 129, 0.10), transparent 62%),
+    radial-gradient(360px 210px at 94% 4%, rgba(56, 189, 248, 0.10), transparent 62%),
+    var(--obs-950);
   position: relative;
   display: flex;
   flex-direction: column;
@@ -1226,3 +1229,95 @@ h4 { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: upp
   font-weight: 800;
 }
 .nav-ico { font-size: 17px; line-height: 1.1; }
+
+
+/* ==================== CLASSEUR PAR MOIS & FRISE D'INTENSITÉ (STUDIO V2) ==================== */
+.card-binder-v2 {
+  background: linear-gradient(165deg, rgba(15, 23, 42, 0.88), rgba(7, 11, 20, 0.94));
+  border-color: rgba(56, 189, 248, 0.25);
+}
+.binder-month-tabs {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+}
+.binder-m-tab {
+  position: relative;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-bottom: none;
+  background: rgba(15, 23, 42, 0.65);
+  color: var(--muted);
+  border-radius: 12px 12px 0 0;
+  padding: 7px 12px;
+  font-size: 11.5px;
+  font-weight: 800;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.binder-m-tab.active {
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.22), rgba(16, 185, 129, 0.18));
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #ffffff;
+  box-shadow: 0 -4px 14px -6px rgba(56, 189, 248, 0.45);
+}
+.agenda-hm-dow {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 5px;
+  text-align: center;
+  font-size: 9.5px;
+  font-weight: 800;
+  color: #64748b;
+  margin-bottom: 5px;
+}
+.agenda-hm-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 5px;
+}
+.agenda-hm-tile {
+  position: relative;
+  height: 32px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  background: rgba(30, 41, 59, 0.42);
+  color: #64748b;
+  font-size: 11px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.15s ease;
+}
+.agenda-hm-tile:active { transform: scale(0.92); }
+.agenda-hm-tile.hm-empty { opacity: 0; pointer-events: none; }
+.agenda-hm-tile.hm-l1 { background: rgba(16, 185, 129, 0.55); color: #ecfdf5; border-color: rgba(52, 211, 153, 0.45); }
+.agenda-hm-tile.hm-l2 { background: rgba(56, 189, 248, 0.62); color: #f0f9ff; border-color: rgba(125, 211, 252, 0.5); }
+.agenda-hm-tile.hm-l3 { background: rgba(244, 63, 94, 0.78); color: #fff1f2; border-color: rgba(253, 164, 175, 0.55); }
+.agenda-hm-tile.hm-top3 { box-shadow: inset 0 0 0 1.5px #fbbf24; }
+.agenda-hm-tile.hm-top3::after {
+  content: "★";
+  position: absolute;
+  top: -3px;
+  right: -2px;
+  font-size: 8.5px;
+  color: #fde047;
+}
+.agenda-hm-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: 10px;
+  color: var(--muted);
+  flex-wrap: wrap;
+}

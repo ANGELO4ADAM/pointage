@@ -91,6 +91,7 @@ let pendingHorsZoneAction = null; // { actionLabel, options }
 let regAttachment = null; // { blob, hash, isPdf, originalName, mimeType }
 let activeMotifMode = null; // 'INCIDENT' | 'OBSERVATION'
 let filterTop3Only = false;
+let agendaSelectedMonth = ''; // '' = dernier mois dispo (ou 'ALL' pour tout)
 let modalSelectedDate = null;
 let actionLock = false;
 let lastReminderSyncInfo = null;
@@ -807,9 +808,99 @@ function renderAgendaTab() {
     });
   });
 
-  // Rubans hebdomadaires
+  // Classeur par Mois + Frise d'Intensité Mensuelle (Studio V2)
+  const MOIS_NOMS = ['Jan.', 'Fév.', 'Mars', 'Avr.', 'Mai', 'Juin', 'Juil.', 'Août', 'Sept.', 'Oct.', 'Nov.', 'Déc.'];
+  const allDates = Object.keys(audit.joursEvalues || {}).sort();
+  const monthsList = [...new Set(allDates.map((d) => d.slice(0, 7)))].sort();
+  const binderCard = $('agendaBinderCard');
+  const tabsEl = $('agendaMonthTabs');
+  const hmBox = $('agendaHeatmapBox');
+  const mSumEl = $('agendaMonthSummary');
+
+  if (monthsList.length === 0) {
+    if (binderCard) binderCard.classList.add('hidden');
+  } else {
+    if (binderCard) binderCard.classList.remove('hidden');
+    if (!agendaSelectedMonth || (agendaSelectedMonth !== 'ALL' && !monthsList.includes(agendaSelectedMonth))) {
+      agendaSelectedMonth = monthsList[monthsList.length - 1];
+    }
+
+    const fmtYm = (ym) => {
+      const [yy, mm] = ym.split('-').map(Number);
+      return `${MOIS_NOMS[(mm || 1) - 1]} ${yy}`;
+    };
+
+    if (tabsEl) {
+      tabsEl.innerHTML = [
+        `<button type="button" class="binder-m-tab ${agendaSelectedMonth === 'ALL' ? 'active' : ''}" data-agenda-ym="ALL">📚 Tous</button>`,
+        ...monthsList.map((ym) => {
+          const hrsM = allDates
+            .filter((d) => d.startsWith(ym))
+            .reduce((acc, d) => acc + (audit.joursEvalues[d]?.dureeDecimale || 0), 0);
+          return `<button type="button" class="binder-m-tab ${agendaSelectedMonth === ym ? 'active' : ''}" data-agenda-ym="${ym}">
+            <span>${fmtYm(ym)}</span>
+            <span class="tiny text-sky">${hrsM.toFixed(0)}h</span>
+          </button>`;
+        })
+      ].join('');
+
+      tabsEl.querySelectorAll('[data-agenda-ym]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          agendaSelectedMonth = btn.dataset.agendaYm;
+          renderAgendaTab();
+        });
+      });
+    }
+
+    const hmTargetYm = agendaSelectedMonth === 'ALL' ? monthsList[monthsList.length - 1] : agendaSelectedMonth;
+    const [hmY, hmM] = hmTargetYm.split('-').map(Number);
+    const firstDow = (new Date(hmY, hmM - 1, 1).getDay() + 6) % 7; // 0=Lun..6=Dim
+    const daysInM = new Date(hmY, hmM, 0).getDate();
+    let mHours = 0;
+    let mDep10 = 0;
+    const tiles = [];
+    for (let pad = 0; pad < firstDow; pad++) {
+      tiles.push('<div class="agenda-hm-tile hm-empty"></div>');
+    }
+    for (let dayN = 1; dayN <= daysInM; dayN++) {
+      const iso = `${hmY}-${String(hmM).padStart(2, '0')}-${String(dayN).padStart(2, '0')}`;
+      const jInfo = audit.joursEvalues[iso];
+      let cls = '';
+      if (jInfo && jInfo.dureeDecimale > 0) {
+        mHours += jInfo.dureeDecimale;
+        if (jInfo.dureeDecimale > 10) { cls = 'hm-l3'; mDep10++; }
+        else if (jInfo.dureeDecimale > 8) cls = 'hm-l2';
+        else cls = 'hm-l1';
+      }
+      const topCls = jInfo?.estTop3 ? 'hm-top3' : '';
+      tiles.push(
+        `<button type="button" class="agenda-hm-tile ${cls} ${topCls}" data-hm-date="${iso}">${dayN}</button>`
+      );
+    }
+    if (mSumEl) {
+      mSumEl.textContent = `${fmtYm(hmTargetYm)} • ${mHours.toFixed(1)}h${mDep10 > 0 ? ` • ${mDep10}×>10h` : ''}`;
+    }
+    if (hmBox) {
+      hmBox.innerHTML = `
+        <div class="agenda-hm-dow"><span>L</span><span>M</span><span>M</span><span>J</span><span>V</span><span>S</span><span class="text-amber">D</span></div>
+        <div class="agenda-hm-grid">${tiles.join('')}</div>
+        <div class="agenda-hm-legend">
+          <span>🟢 ≤8h • 🔵 8-10h • 🔴 >10h • ★ Top 3</span>
+          <span>Touchez un jour</span>
+        </div>
+      `;
+      hmBox.querySelectorAll('[data-hm-date]').forEach((b) => {
+        b.addEventListener('click', () => openDayModal(b.dataset.hmDate));
+      });
+    }
+  }
+
+  // Rubans hebdomadaires (filtrés par mois sélectionné dans le classeur)
   const weeksEl = $('weeksContainer');
-  const weeks = Object.values(audit.semainesIso);
+  const allWeeks = Object.values(audit.semainesIso);
+  const weeks = (agendaSelectedMonth && agendaSelectedMonth !== 'ALL')
+    ? allWeeks.filter((sem) => sem.jours7j.some((j) => j.date.startsWith(agendaSelectedMonth)))
+    : allWeeks;
   if (weeks.length === 0) {
     weeksEl.innerHTML = '<div class="card small muted text-center">Importez votre pointage.csv ou effectuez votre premier pointage pour afficher l’agenda.</div>';
     return;
