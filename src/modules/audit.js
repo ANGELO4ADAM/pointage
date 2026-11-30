@@ -391,7 +391,14 @@ export function detecterAnomalies(events, joursReposHebdo = [0]) {
 /**
  * Construit le certificat officiel JSON + l'empreinte SHA-256 globale de pointage.csv.
  */
-export async function genererCertificatScellement(events) {
+export async function genererCertificatScellement(events, entrepriseNom = 'Tanger Marché') {
+  // Vérification réelle de la chronologie avant tri
+  const anomaliesChrono = [];
+  for (let i = 1; i < events.length; i++) {
+    if (parseTimestampMs(events[i].dateHeure) < parseTimestampMs(events[i - 1].dateHeure)) {
+      anomaliesChrono.push(`Inversion chronologique détectée : ${events[i - 1].dateHeure} > ${events[i].dateHeure}`);
+    }
+  }
   const csvContent = serializePointageCsv(events);
   const hashGlobal = await sha256Text(csvContent);
   const tailleOctets = new TextEncoder().encode(csvContent).length;
@@ -441,14 +448,17 @@ export async function genererCertificatScellement(events) {
   }
 
   const certificat = {
-    titre: 'Certificat Officiel de Scellement Cryptographique - Tanger Marché',
+    titre: `Certificat Officiel de Scellement Cryptographique - ${entrepriseNom || 'Tanger Marché'}`,
     fichier: 'pointage.csv',
     empreinte_sha256: hashGlobal,
     taille_octets: tailleOctets,
     nombre_enregistrements: sorted.length,
     nombre_journees_traitees: parJour.size,
     date_scellement: new Date().toISOString(),
-    controle_chronologique: { statut: '100% VALIDE', anomalies: [] },
+    controle_chronologique: {
+      statut: anomaliesChrono.length === 0 ? '100% VALIDE' : 'ANOMALIES_DETECTEES',
+      anomalies: anomaliesChrono
+    },
     controle_sequentiel_workflow: {
       statut: anomaliesLogiques.length === 0 ? '100% VALIDE' : 'ANOMALIES_DETECTEES',
       anomalies: anomaliesLogiques
@@ -467,7 +477,8 @@ export async function genererCertificatScellement(events) {
 /**
  * Évaluation de robustesse probatoire (/100 pts) + Agenda Kayak + Top 3 Preuves par semaine.
  */
-export function evaluerRobustesseEtAgenda(events, photoNamesSet = new Set(), joursReposHebdo = [0]) {
+export function evaluerRobustesseEtAgenda(events, photoNamesSet = new Set(), joursReposHebdo = [0], gpsRayon = 200) {
+  const rayonSite = Math.max(50, Number(gpsRayon) || 200);
   const parJour = new Map();
   for (const ev of events) {
     if (!parJour.has(ev.date)) parJour.set(ev.date, []);
@@ -512,7 +523,7 @@ export function evaluerRobustesseEtAgenda(events, photoNamesSet = new Set(), jou
         let surSite = /VALID[ÉE]E SUR SITE|\(0m\)/i.test(r.detail);
         if (!surSite) {
           const md = r.detail.match(/\((\d+)m\)/);
-          if (md && Number(md[1]) <= 200) surSite = true;
+          if (md && Number(md[1]) <= rayonSite) surSite = true;
         }
         if (surSite) gpsValidesSite++;
         gpsPoints.push({ heure: h, detail: r.detail, surSite, hash: r.hash });

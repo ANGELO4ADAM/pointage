@@ -95,6 +95,40 @@ let modalSelectedDate = null;
 let actionLock = false;
 let lastReminderSyncInfo = null;
 let lastBatteryState = null; // { level, charging }
+let activeModalObjectUrls = [];
+let pinFailedAttempts = 0;
+let pinLockedUntilMs = 0;
+let discreetModeActive = false;
+
+function escapeHtml(str) {
+  return String(str ?? '').replace(/[&<>"']/g, (ch) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]
+  ));
+}
+
+function revokeModalObjectUrls() {
+  for (const url of activeModalObjectUrls) {
+    try { URL.revokeObjectURL(url); } catch {}
+  }
+  activeModalObjectUrls = [];
+}
+
+function toggleDiscreetMode() {
+  discreetModeActive = !discreetModeActive;
+  const titleEl = document.querySelector('.topbar-title');
+  const chipEl = document.querySelector('.sha-chip');
+  if (titleEl) {
+    titleEl.textContent = discreetModeActive ? 'Notes & Agenda' : "Pointage Prud'hommes";
+  }
+  if (chipEl) {
+    chipEl.classList.toggle('hidden', discreetModeActive);
+  }
+  showToast(
+    discreetModeActive ? '🕶️ Mode discret activé (double-clic bouclier pour revenir).' : '🛡️ Mode normal rétabli.',
+    'info',
+    2500
+  );
+}
 
 const SERVICE_ACTIONS = new Set([
   ACTIONS.ENTREE,
@@ -736,7 +770,12 @@ function renderPointerTab() {
 }
 
 function renderAgendaTab() {
-  const audit = evaluerRobustesseEtAgenda(currentEvents, currentPhotoNames, currentSettings.joursReposHebdo);
+  const audit = evaluerRobustesseEtAgenda(
+    currentEvents,
+    currentPhotoNames,
+    currentSettings.joursReposHebdo,
+    Number(currentSettings.gpsRayon) || 200
+  );
   const scoreMoy = audit.resume.scoreGlobalMoyen;
   $('kpiTotalHeures').textContent = `${audit.resume.totalHeures.toFixed(2)} h`;
   $('kpiTotalJours').textContent = String(audit.resume.totalJours);
@@ -807,7 +846,12 @@ function renderAgendaTab() {
 }
 
 async function openDayModal(dateStr) {
-  const audit = evaluerRobustesseEtAgenda(currentEvents, currentPhotoNames, currentSettings.joursReposHebdo);
+  const audit = evaluerRobustesseEtAgenda(
+    currentEvents,
+    currentPhotoNames,
+    currentSettings.joursReposHebdo,
+    Number(currentSettings.gpsRayon) || 200
+  );
   const j = audit.joursEvalues[dateStr];
   if (!j) {
     showToast(`Aucun pointage enregistré le ${dateStr}.`, 'info', 2500);
@@ -824,14 +868,15 @@ async function openDayModal(dateStr) {
     <div class="kpi-card"><div class="kpi-label">Net</div><div class="kpi-value small text-sky">${j.dureeDecimale.toFixed(2)} h</div></div>
   `;
 
+  revokeModalObjectUrls();
   $('modalDayEvents').innerHTML = j.evenements.map((ev) => `
     <div class="timeline-item">
       <div class="timeline-top">
-        <span class="timeline-hour">${ev.dateHeure.slice(11)}</span>
-        <span class="timeline-action">${ev.action}</span>
+        <span class="timeline-hour">${escapeHtml(ev.dateHeure.slice(11))}</span>
+        <span class="timeline-action">${escapeHtml(ev.action)}</span>
       </div>
-      <div class="timeline-detail">${ev.detail}</div>
-      <div class="timeline-hash">🔐 ${ev.hash || 'N/A'}</div>
+      <div class="timeline-detail">${escapeHtml(ev.detail)}</div>
+      <div class="timeline-hash">🔐 ${escapeHtml(ev.hash || 'N/A')}</div>
     </div>
   `).join('');
 
@@ -841,20 +886,23 @@ async function openDayModal(dateStr) {
 
   const renderAttachmentCard = (card, ph, rec, fromDrive = false) => {
     const isPdf = isPdfFilename(ph.nom) || rec.blob.type === 'application/pdf';
+    const safeName = escapeHtml(ph.nom);
+    const safeHash = escapeHtml((ph.hash || '').slice(0, 14));
     if (isPdf) {
       card.innerHTML = `
         <div class="pdf-card-preview">
           <div class="pdf-card-icon">📄</div>
           <button type="button" class="btn btn-sm btn-primary" data-open-pdf>Ouvrir / Partager</button>
         </div>
-        <div class="photo-card-cap">${fromDrive ? '☁️ ' : ''}${ph.nom}<br>🔐 ${(ph.hash || '').slice(0, 14)}...</div>
+        <div class="photo-card-cap">${fromDrive ? '☁️ ' : ''}${safeName}<br>🔐 ${safeHash}...</div>
       `;
       card.querySelector('[data-open-pdf]')?.addEventListener('click', () => {
         partagerOuTelechargerBlob(rec.blob, ph.nom, 'application/pdf');
       });
     } else {
       const url = URL.createObjectURL(rec.blob);
-      card.innerHTML = `<img src="${url}" alt="${ph.nom}" /><div class="photo-card-cap">${fromDrive ? '☁️ ' : ''}${ph.nom}<br>🔐 ${(ph.hash || '').slice(0, 14)}...</div>`;
+      activeModalObjectUrls.push(url);
+      card.innerHTML = `<img src="${url}" alt="${safeName}" /><div class="photo-card-cap">${fromDrive ? '☁️ ' : ''}${safeName}<br>🔐 ${safeHash}...</div>`;
     }
   };
 
@@ -1708,24 +1756,54 @@ function bindEvents() {
     e.target.value = '';
   });
 
-  // Code PIN local (PBKDF2-SHA256)
+  // Double-tap sur l'icône bouclier = Mode Discret (masque l'intitulé Prud'hommes sur le lieu de travail)
+  document.querySelector('.logo-shield')?.addEventListener('dblclick', toggleDiscreetMode);
+
+  // Code PIN local durci (exige l'ancien PIN avant modification/suppression)
   $('btnSavePin').addEventListener('click', async () => {
     const pin = $('newPinInput').value.trim();
     if (pin.length < 4) {
       showToast('Le code PIN doit contenir au moins 4 caractères.', 'error');
       return;
     }
+    if (currentSettings?.pinHash && currentSettings?.pinSalt) {
+      const ancien = window.prompt('Saisissez votre code PIN actuel pour confirmer le changement :');
+      if (ancien === null) return;
+      const validOld = await verifierPinLocal(ancien, currentSettings.pinHash, currentSettings.pinSalt);
+      if (!validOld) {
+        showToast('❌ Code PIN actuel incorrect. Modification refusée.', 'error');
+        return;
+      }
+    }
     const { hash, salt } = await hasherPinLocal(pin);
     await saveSettings({ pinHash: hash, pinSalt: salt });
     $('newPinInput').value = '';
     await refreshAll();
-    showToast('🔐 Code PIN local activé (haché PBKDF2-SHA256).', 'success');
+    showToast('🔐 Code PIN local activé (PBKDF2-SHA256 + verrouillage auto).', 'success');
   });
 
   $('btnDisablePin').addEventListener('click', async () => {
+    if (currentSettings?.pinHash && currentSettings?.pinSalt) {
+      const ancien = window.prompt('Saisissez votre code PIN actuel pour désactiver la protection :');
+      if (ancien === null) return;
+      const validOld = await verifierPinLocal(ancien, currentSettings.pinHash, currentSettings.pinSalt);
+      if (!validOld) {
+        showToast('❌ Code PIN actuel incorrect. Protection maintenue.', 'error');
+        return;
+      }
+    }
     await saveSettings({ pinHash: '', pinSalt: '' });
     await refreshAll();
     showToast('Code PIN local désactivé.', 'info');
+  });
+
+  // Verrouillage automatique au passage en arrière-plan (si PIN actif)
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && currentSettings?.pinHash && currentSettings?.pinSalt) {
+      $('pinUnlockInput').value = '';
+      $('pinUnlockError').classList.add('hidden');
+      $('pinOverlay').classList.remove('hidden');
+    }
   });
 
   // Auto-sync à la reconnexion réseau
@@ -1775,25 +1853,55 @@ async function init() {
 
   initBatteryMonitor();
 
-  // Vérification PIN local si activé
-  if (currentSettings.pinHash && currentSettings.pinSalt) {
-    $('pinOverlay').classList.remove('hidden');
-    const tryUnlock = async () => {
-      const ok = await verifierPinLocal($('pinUnlockInput').value, currentSettings.pinHash, currentSettings.pinSalt);
-      if (ok) {
-        $('pinOverlay').classList.add('hidden');
-        $('pinUnlockError').classList.add('hidden');
+  // Gestionnaire de déverrouillage PIN (anti-bruteforce progressif + fonctionne après re-verrouillage arrière-plan)
+  let initialBootDone = false;
+  const tryUnlock = async () => {
+    const now = Date.now();
+    if (now < pinLockedUntilMs) {
+      const waitSec = Math.ceil((pinLockedUntilMs - now) / 1000);
+      $('pinUnlockError').textContent = `⏳ Trop d'essais. Réessayez dans ${waitSec} s.`;
+      $('pinUnlockError').classList.remove('hidden');
+      return;
+    }
+    if (!currentSettings?.pinHash || !currentSettings?.pinSalt) {
+      $('pinOverlay').classList.add('hidden');
+      return;
+    }
+    const ok = await verifierPinLocal($('pinUnlockInput').value, currentSettings.pinHash, currentSettings.pinSalt);
+    if (ok) {
+      pinFailedAttempts = 0;
+      pinLockedUntilMs = 0;
+      $('pinUnlockInput').value = '';
+      $('pinOverlay').classList.add('hidden');
+      $('pinUnlockError').classList.add('hidden');
+      if (!initialBootDone) {
+        initialBootDone = true;
         await refreshAll();
         autoPullFromDrive();
         checkGpsLive(true);
-      } else {
-        $('pinUnlockError').textContent = 'Code PIN incorrect.';
-        $('pinUnlockError').classList.remove('hidden');
       }
-    };
-    $('btnPinUnlock').addEventListener('click', tryUnlock);
-    $('pinUnlockInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') tryUnlock(); });
+    } else {
+      pinFailedAttempts++;
+      if (pinFailedAttempts >= 5) {
+        pinLockedUntilMs = Date.now() + 60000;
+        $('pinUnlockError').textContent = '🔒 5 échecs : verrouillé 60 secondes.';
+      } else if (pinFailedAttempts >= 3) {
+        pinLockedUntilMs = Date.now() + 15000;
+        $('pinUnlockError').textContent = '⏳ 3 échecs : patientez 15 secondes.';
+      } else {
+        $('pinUnlockError').textContent = `Code PIN incorrect (${pinFailedAttempts}/3).`;
+      }
+      $('pinUnlockError').classList.remove('hidden');
+    }
+  };
+  $('btnPinUnlock').addEventListener('click', tryUnlock);
+  $('pinUnlockInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') tryUnlock(); });
+
+  // Vérification PIN local si activé au démarrage
+  if (currentSettings.pinHash && currentSettings.pinSalt) {
+    $('pinOverlay').classList.remove('hidden');
   } else {
+    initialBootDone = true;
     await refreshAll();
     autoPullFromDrive();
     checkGpsLive(true);
