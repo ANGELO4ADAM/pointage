@@ -161,12 +161,43 @@ export function auditerEtChiffrerCreances(
     : 0;
   const ecartHeuresSemaine = round2(Math.max(0, moyHeuresSemaineReelle - hContrat));
 
+  // Contrôle strict des séquences de jours consécutifs travaillés (> 6 jours = Art. L. 3132-1),
+  // y compris à cheval sur deux semaines ISO
+  const workedDaysSorted = [...parDate.entries()]
+    .map(([dStr, evs]) => ({ dStr, h: calculerSyntheseJournee(evs).dureeDecimale || 0 }))
+    .filter((x) => x.h > 0)
+    .map((x) => x.dStr)
+    .sort();
+  const sequencesPlus6Jours = [];
+  if (workedDaysSorted.length > 0) {
+    let startD = workedDaysSorted[0];
+    let prevD = workedDaysSorted[0];
+    let streak = 1;
+    for (let i = 1; i < workedDaysSorted.length; i++) {
+      const curD = workedDaysSorted[i];
+      const diffDays = Math.round(
+        (parseTimestampMs(`${curD} 12:00:00`) - parseTimestampMs(`${prevD} 12:00:00`)) / 86400000
+      );
+      if (diffDays === 1) {
+        streak++;
+      } else {
+        if (streak > 6) sequencesPlus6Jours.push([startD, prevD, streak]);
+        startD = curD;
+        streak = 1;
+      }
+      prevD = curD;
+    }
+    if (streak > 6) sequencesPlus6Jours.push([startD, prevD, streak]);
+  }
+  const aViolationReposHebdo = semainesViolRepos.length > 0 || sequencesPlus6Jours.length > 0;
+
+  // Aucune valeur fictive codée en dur s'il y a 0 semaine complète
   const moySup25 = semCompletes25.length
     ? semCompletes25.reduce((a, b) => a + b, 0) / semCompletes25.length
-    : 8.0;
+    : 0;
   const moySup50 = semCompletes50.length
     ? semCompletes50.reduce((a, b) => a + b, 0) / semCompletes50.length
-    : 17.315;
+    : 0;
 
   const estProjection = anneesArrieres > 0;
   const nbSemaines = estProjection ? Math.round(anneesArrieres * 47) : semaines.size;
@@ -180,22 +211,26 @@ export function auditerEtChiffrerCreances(
   const cpAfferents = round2(totalRappelHS * 0.10);
   const travailDissimule = round2(salaire * 6);
 
+  // Dommages & intérêts STRICTEMENT conditionnés aux infractions réellement constatées
   let di48h = 0;
+  let di10h = 0;
   let diRepos = 0;
   let art700 = 2500;
   if (estProjection) {
     const coef = Math.max(1, anneesArrieres);
-    di48h = round2(2000 + (coef - 1) * 2000);
-    diRepos = round2(1500 + (coef - 1) * 1000);
+    di48h = semainesDep48.length ? round2(2000 + (coef - 1) * 2000) : 0;
+    di10h = joursDep10h.length ? round2(1500 + (coef - 1) * 1000) : 0;
+    diRepos = aViolationReposHebdo ? round2(1500 + (coef - 1) * 1000) : 0;
     art700 = round2(2500 + (coef - 1) * 500);
   } else {
     di48h = semainesDep48.length ? 2000 : 0;
-    diRepos = semainesViolRepos.length ? 1500 : 0;
+    di10h = joursDep10h.length ? 1500 : 0;
+    diRepos = aViolationReposHebdo ? 1500 : 0;
     art700 = 2500;
   }
 
   const totalRappelsEtCp = round2(totalRappelHS + cpAfferents);
-  const totalDommagesInterets = round2(di48h + diRepos);
+  const totalDommagesInterets = round2(di48h + di10h + diRepos);
   const totalGlobal = round2(totalRappelsEtCp + travailDissimule + totalDommagesInterets + art700);
 
   // Infractions Code du Travail & Contrepartie Obligatoire en Repos (COR > 220h/an)
@@ -270,57 +305,66 @@ export function auditerEtChiffrerCreances(
       semainesDep48: semainesDep48.length,
       semainesViolRepos: semainesViolRepos.length
     },
-    postes: [
-      {
-        num: 1,
-        titre: 'Rappel Heures Sup. +25 % (36e à 43e heure)',
-        fondement: 'Art. L. 3121-28 & L. 3121-36 C. Trav.',
-        assiette: `${totalSup25.toFixed(2)} h @ ${taux25.toFixed(2)} €`,
-        montant: montantSup25
-      },
-      {
-        num: 2,
-        titre: 'Rappel Heures Sup. +50 % (au-delà de 43h)',
-        fondement: 'Art. L. 3121-28 & L. 3121-36 C. Trav.',
-        assiette: `${totalSup50.toFixed(2)} h @ ${taux50.toFixed(2)} €`,
-        montant: montantSup50
-      },
-      {
-        num: 3,
-        titre: 'Congés payés afférents (+10 %)',
-        fondement: 'Art. L. 3141-24 C. Trav.',
-        assiette: '10 % des rappels HS',
-        montant: cpAfferents
-      },
-      {
-        num: 4,
-        titre: 'Indemnité forfaitaire Travail Dissimulé (6 mois)',
-        fondement: 'Art. L. 8223-1 & L. 8221-5 C. Trav.',
-        assiette: `6 × ${salaire.toFixed(2)} € brut`,
-        montant: travailDissimule
-      },
-      {
-        num: 5,
-        titre: 'D&I — Dépassement plafond absolu 48h/semaine',
-        fondement: 'Art. L. 3121-20 & Cass. Soc. 26/01/2022',
-        assiette: `${nbSemaines} sem. concernées`,
-        montant: di48h
-      },
-      {
-        num: 6,
-        titre: 'D&I — Privation du repos hebdomadaire',
-        fondement: 'Art. L. 3132-1 & Cass. Soc. 14/12/2022',
-        assiette: 'Infraction repos légal',
-        montant: diRepos
-      },
-      {
-        num: 7,
+    postes: (() => {
+      const list = [
+        {
+          titre: 'Rappel Heures Sup. +25 % (36e à 43e heure)',
+          fondement: 'Art. L. 3121-28 & L. 3121-36 C. Trav.',
+          assiette: `${totalSup25.toFixed(2)} h @ ${taux25.toFixed(2)} €`,
+          montant: montantSup25
+        },
+        {
+          titre: 'Rappel Heures Sup. +50 % (au-delà de 43h)',
+          fondement: 'Art. L. 3121-28 & L. 3121-36 C. Trav.',
+          assiette: `${totalSup50.toFixed(2)} h @ ${taux50.toFixed(2)} €`,
+          montant: montantSup50
+        },
+        {
+          titre: 'Congés payés afférents (+10 %)',
+          fondement: 'Art. L. 3141-24 C. Trav.',
+          assiette: '10 % des rappels HS',
+          montant: cpAfferents
+        },
+        {
+          titre: 'Indemnité forfaitaire Travail Dissimulé (6 mois)',
+          fondement: 'Art. L. 8223-1 & L. 8221-5 C. Trav.',
+          assiette: `6 × ${salaire.toFixed(2)} € brut`,
+          montant: travailDissimule
+        }
+      ];
+      if (di48h > 0) {
+        list.push({
+          titre: 'D&I — Dépassement plafond absolu 48h/semaine',
+          fondement: 'Art. L. 3121-20 & Cass. Soc. 26/01/2022',
+          assiette: `${semainesDep48.length} sem. constatées > 48h (moy. ${moyHeuresSemaineReelle.toFixed(2)}h)`,
+          montant: di48h
+        });
+      }
+      if (di10h > 0) {
+        const maxJ10 = Math.max(...joursDep10h.map((x) => x.heures));
+        list.push({
+          titre: 'D&I — Dépassement durée max. 10h/jour',
+          fondement: 'Art. L. 3121-18 & Cass. Soc. 11/05/2023',
+          assiette: `${joursDep10h.length} journées > 10h (max ${maxJ10.toFixed(2)}h)`,
+          montant: di10h
+        });
+      }
+      if (diRepos > 0) {
+        list.push({
+          titre: 'D&I — Privation du repos hebdomadaire (>6j consécutifs)',
+          fondement: 'Art. L. 3132-1 & Cass. Soc. 14/12/2022',
+          assiette: `${semainesViolRepos.length + sequencesPlus6Jours.length} infraction(s) constatée(s)`,
+          montant: diRepos
+        });
+      }
+      list.push({
         titre: 'Frais irrépétibles d’avocat (Article 700 CPC)',
         fondement: 'Art. 700 du Code de procédure civile',
         assiette: 'Forfait frais de défense',
         montant: art700
-      }
-    ],
+      });
+      return list.map((item, idx) => ({ num: idx + 1, ...item }));
+    })(),
     totaux: {
       totalSup25,
       totalSup50,

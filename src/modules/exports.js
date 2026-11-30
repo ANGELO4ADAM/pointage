@@ -20,7 +20,7 @@ import {
 import { auditerEtChiffrerCreances } from './chiffrage.js';
 import { sha256Bytes } from './crypto.js';
 import { isPdfFilename } from './csv_io.js';
-import { getAllPhotosMeta, getPhotoNamesSet } from './db.js';
+import { getAllPhotosMeta, getPhoto, getPhotoNamesSet } from './db.js';
 import { recupererPhotoDepuisDriveSiAbsente } from './drive_sync.js';
 import { blobToBase64, partagerOuTelechargerBlob } from './native.js';
 
@@ -155,6 +155,7 @@ export async function buildRapportPointagePdfBlob(events, { dateCible = null, in
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.2);
   const photoNames = [];
+  const seenPhotoNames = new Set();
 
   for (let i = 0; i < filtered.length; i++) {
     const ev = filtered[i];
@@ -175,13 +176,14 @@ export async function buildRapportPointagePdfBlob(events, { dateCible = null, in
     doc.setTextColor(15, 23, 42);
     doc.text(cleanPdfText(ev.dateHeure).slice(0, 19), 13.5, y + 3.8);
     doc.text(cleanPdfText(ev.action).slice(0, 24), 48, y + 3.8);
-    doc.text(cleanPdfText(ev.detail).slice(0, 48), 88, y + 3.8);
+    doc.text(cleanPdfText(ev.detail).slice(0, 62), 88, y + 3.8);
     doc.setFont('courier', 'normal');
     doc.text(ev.hash ? `${ev.hash.slice(0, 14)}...` : 'N/A', 166, y + 3.8);
     doc.setFont('helvetica', 'normal');
     y += 5.5;
 
-    if (ev.photoName && !photoNames.includes(ev.photoName)) {
+    if (ev.photoName && !seenPhotoNames.has(ev.photoName)) {
+      seenPhotoNames.add(ev.photoName);
       photoNames.push({ name: ev.photoName, dateHeure: ev.dateHeure, action: ev.action, hash: ev.hash });
     }
   }
@@ -230,7 +232,27 @@ export async function buildRapportPointagePdfBlob(events, { dateCible = null, in
         doc.setFillColor(248, 250, 252);
         doc.setDrawColor(203, 213, 225);
         doc.rect(15, y, 180, 92, 'FD');
-        doc.addImage(dataUrl, isPng ? 'PNG' : 'JPEG', 45, y + 3, 120, 72, undefined, 'MEDIUM');
+        // Respect strict du ratio portrait / paysage sans déformation
+        let drawW = 120;
+        let drawH = 72;
+        try {
+          const props = doc.getImageProperties(dataUrl);
+          if (props?.width > 0 && props?.height > 0) {
+            const ratio = props.width / props.height;
+            if (ratio >= 120 / 72) {
+              drawW = 120;
+              drawH = 120 / ratio;
+            } else {
+              drawH = 72;
+              drawW = 72 * ratio;
+            }
+          }
+        } catch {
+          // Garder dimensions par défaut si propriétés non lisibles
+        }
+        const drawX = 15 + (180 - drawW) / 2;
+        const drawY = y + 3 + (72 - drawH) / 2;
+        doc.addImage(dataUrl, isPng ? 'PNG' : 'JPEG', drawX, drawY, drawW, drawH, undefined, 'MEDIUM');
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(8);
         doc.setTextColor(15, 23, 42);
@@ -496,7 +518,7 @@ export async function exporterKitAvocatZip(events, settings, onProgress = () => 
   const pdfTop3 = await buildTop3PdfBlob(events, settings.joursReposHebdo, settings);
   zip.file('Piece_5_Synthese_Top3_Preuves_Hebdo.pdf', pdfTop3);
 
-  // Inclusion des pièces jointes PDF / captures SMS & incidents dans l'archive Avocat
+  // Inclusion des pièces jointes PDF / captures SMS & incidents (chargement Blob 1 par 1 pour économiser la RAM)
   const allAttachments = await getAllPhotosMeta();
   const incidentAttachmentNames = new Set(
     events
@@ -504,9 +526,12 @@ export async function exporterKitAvocatZip(events, settings, onProgress = () => 
       .map((e) => e.photoName)
   );
   for (const att of allAttachments) {
-    if (!att?.blob || !att?.name) continue;
+    if (!att?.hasBlob || !att?.name) continue;
     if (isPdfFilename(att.name) || att.name.startsWith('piece_jointe_') || incidentAttachmentNames.has(att.name)) {
-      zip.file(`Pieces_Jointes_PDF_SMS/${att.name}`, att.blob);
+      const fullRec = await getPhoto(att.name);
+      if (fullRec?.blob) {
+        zip.file(`Pieces_Jointes_PDF_SMS/${att.name}`, fullRec.blob);
+      }
     }
   }
 

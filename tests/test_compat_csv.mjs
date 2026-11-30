@@ -45,6 +45,13 @@ if (rawCsv.startsWith('Date_Heure;Action;Détail;Empreinte_SHA256')) {
 const anomalies = detecterAnomalies(events, [0]);
 const agenda = evaluerRobustesseEtAgenda(events, new Set(), [0]);
 const bilan3ans = auditerEtChiffrerCreances(events, { tauxHoraireBrut: 12.0, anneesArrieres: 3.0 });
+const bilanVide = auditerEtChiffrerCreances([], { tauxHoraireBrut: 12.0, anneesArrieres: 3.0 });
+
+// Vérifier l'absence de moyennes fictives sur registre vide et la parité des D&I (0 faux repos hebdo, >10h présent)
+assert.equal(bilanVide.totaux.totalSup, 0, 'Un registre vide ne doit jamais injecter d’heures sup fictives');
+assert.equal(bilanVide.totaux.totalDommagesInterets, 0, 'Un registre vide ne doit réclamer aucun D&I');
+assert.equal(bilan3ans.postes.some((p) => /repos hebdomadaire/i.test(p.titre)), false, 'Ne doit pas réclamer de repos hebdomadaire sans infraction > 6j');
+assert.equal(bilan3ans.postes.some((p) => /10h\/jour/i.test(p.titre)), true, 'Doit réclamer le dépassement 10h/jour (19 jours constatés)');
 
 // Vérifier l'aller-retour de sérialisation CSV
 const reSerialized = serializePointageCsv(events);

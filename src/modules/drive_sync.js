@@ -13,13 +13,16 @@ import {
   findPhotoLocal,
   getAllEvents,
   getAllPhotosMeta,
+  getPhoto,
   getPhotoNamesSet,
   getSettings,
+  getTombstonesSet,
   putEvent,
   putManyEvents,
   putPhoto,
   saveSettings
 } from './db.js';
+import { sha256Blob } from './crypto.js';
 import { PROFILE_SYNC_KEYS, extractPublicProfileFromSettings } from './constants.js';
 import { genererCertificatScellement } from './audit.js';
 import { parsePointageCsv, parseTimestampMs } from './csv_io.js';
@@ -156,16 +159,19 @@ export function deduplicateDrivePhotoFiles(photoFiles) {
  */
 async function mergeAndPersistRemoteCsv(localEvents, remoteCsvText) {
   const remoteEvents = parsePointageCsv(remoteCsvText || '');
+  const tombstones = await getTombstonesSet();
   const byKey = new Map();
 
   for (const ev of localEvents) {
     const key = `${ev.dateHeure}|${ev.action}|${ev.detail}`;
+    if (tombstones.has(key)) continue;
     byKey.set(key, ev);
   }
 
   const toPersist = [];
   for (const rev of remoteEvents) {
     const key = `${rev.dateHeure}|${rev.action}|${rev.detail}`;
+    if (tombstones.has(key)) continue;
     const existing = byKey.get(key);
     if (!existing) {
       const imported = { ...rev, synced: true };
@@ -322,11 +328,12 @@ export async function recupererPhotoDepuisDriveSiAbsente(photoName, hash = '', d
     }
 
     const blob = base64ToBlob(dl.base64Data, dl.mimeType || inferMimeFromFilename(match.name));
+    const computedSha = await sha256Blob(blob);
     const savedRecord = {
       name: photoName || match.name,
       driveName: match.name,
       blob,
-      hash: dl.sha256 || hash || '',
+      hash: computedSha || dl.sha256 || hash || '',
       exifDate: extraireDateNomFichier(match.name) || '',
       size: blob.size,
       synced: true,
@@ -432,9 +439,9 @@ export async function synchroniserVersGoogleDrive(onProgress = () => {}, options
       eventsSynchronises = unsyncedEvents.length;
     }
 
-    // 3. Tri des photos en attente : la photo qui vient d'être prise passe TOUJOURS en n°1, puis les plus récentes d'abord
+    // 3. Tri des photos en attente (métadonnées légères uniquement ; chargement du Blob 1 par 1 pour économiser la RAM)
     const pendingPhotos = photos
-      .filter((p) => !p.synced && p.blob)
+      .filter((p) => !p.synced && p.hasBlob)
       .sort((a, b) => {
         if (priorityPhotoName) {
           if (a.name === priorityPhotoName) return -1;
@@ -449,7 +456,9 @@ export async function synchroniserVersGoogleDrive(onProgress = () => {}, options
     let priorityPhotoSynced = !priorityPhotoName;
 
     for (let i = 0; i < pendingPhotos.length; i++) {
-      const ph = pendingPhotos[i];
+      const phMeta = pendingPhotos[i];
+      const ph = await getPhoto(phMeta.name);
+      if (!ph?.blob) continue;
       if (dejaSurDrive.has(ph.name)) {
         await putPhoto({
           ...ph,
@@ -572,10 +581,11 @@ export async function restaurerDepuisGoogleDrive(onProgress = () => {}, inclureP
           }, 90000, 3);
           if (dl.base64Data) {
             const blob = base64ToBlob(dl.base64Data, dl.mimeType || inferMimeFromFilename(f.name));
+            const computedSha = await sha256Blob(blob);
             await putPhoto({
               name: f.name,
               blob,
-              hash: dl.sha256 || '',
+              hash: computedSha || dl.sha256 || '',
               exifDate: extraireDateNomFichier(f.name) || '',
               size: blob.size,
               synced: true,
