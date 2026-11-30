@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self' capacitor: https://localhost http://localhost; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: capacitor: https://localhost http://localhost; connect-src 'self' https://script.google.com https://script.googleusercontent.com https://freetsa.org; object-src 'none'; base-uri 'self';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' capacitor: https://localhost http://localhost; script-src 'self' 'unsafe-inline' https://accounts.google.com; style-src 'self' 'unsafe-inline' https://accounts.google.com; img-src 'self' data: blob: capacitor: https://localhost http://localhost https://lh3.googleusercontent.com; connect-src 'self' https://script.google.com https://script.googleusercontent.com https://freetsa.org https://accounts.google.com https://www.googleapis.com https://oauth2.googleapis.com; frame-src 'self' https://accounts.google.com; object-src 'none'; base-uri 'self';" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no" />
   <meta name="theme-color" content="#070B14" />
   <title>Pointage Prud'hommes — Mobile</title>
@@ -422,7 +422,23 @@
             </div>
             <span class="badge" id="syncQueueBadge">0 en attente</span>
           </div>
-          <div class="row-2 mt-12">
+
+          <div id="driveModeBanner" class="drive-account-banner mt-10">
+            <div class="drive-account-meta">
+              <span class="drive-mode-dot" id="driveModeDot"></span>
+              <div>
+                <div class="small bold" id="driveModeTitle">Mode Local (hors-ligne)</div>
+                <div class="tiny muted" id="driveModeSub">Connectez votre Google Drive pour créer votre base personnelle</div>
+              </div>
+            </div>
+            <button type="button" id="btnDisconnectGoogle" class="btn btn-sm btn-slate hidden">Déconnecter</button>
+          </div>
+
+          <button type="button" id="btnOpenOnboarding" class="btn btn-indigo btn-block mt-10">
+            🚀 Assistant Google Drive (Créer / Changer de compte)
+          </button>
+
+          <div class="row-2 mt-10">
             <button type="button" id="btnSyncNow" class="btn btn-emerald-solid">☁️ Synchroniser</button>
             <button type="button" id="btnRestoreDrive" class="btn btn-dark-outline">⬇️ Restaurer</button>
           </div>
@@ -478,9 +494,13 @@
               <div class="profile-hero-badges mt-8">
                 <span class="badge badge-info" id="profilHeroContract">CDI • 35h • 5j/sem</span>
                 <span class="badge badge-ok" id="profilCompletBadge">--</span>
+                <span class="badge" id="profilDriveBadge">📱 Local</span>
               </div>
             </div>
           </div>
+          <button type="button" id="btnProfilOpenOnboarding" class="btn btn-dark-outline btn-block btn-compact mt-10">
+            ☁️ Connecter / Gérer ma base Google Drive
+          </button>
         </div>
 
         <!-- Accordéon 1 : Identité & Coordonnées -->
@@ -805,6 +825,201 @@
         <div class="row-2 mt-12">
           <button type="button" id="btnConfirmSortieYes" class="btn btn-danger">✅ Oui, clôturer</button>
           <button type="button" id="btnConfirmSortieNo" class="btn btn-slate">Annuler</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== ASSISTANT PREMIER LANCEMENT (ONBOARDING GOOGLE DRIVE) ==================== -->
+    <div id="onboardingOverlay" class="overlay overlay-onboarding hidden">
+      <div class="modal-card modal-scroll onboarding-card">
+        <div class="onb-header">
+          <div class="onb-brand">
+            <div class="logo-shield">
+              <svg class="ico-20" fill="none" stroke="currentColor" stroke-width="2.3" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75L11.25 15 15 9.75m-3-7.036A11.959 11.959 0 013.598 6 11.99 11.99 0 003 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285z" />
+              </svg>
+            </div>
+            <div>
+              <h2 class="onb-title">Créer mon coffre privé</h2>
+              <div class="tiny muted">100 % sur votre propre Google Drive • 0 €/mois</div>
+            </div>
+          </div>
+          <button type="button" id="btnOnbClose" class="btn btn-sm btn-slate hidden" title="Fermer">✕</button>
+        </div>
+
+        <!-- Barre de progression 3 étapes -->
+        <div class="onb-stepper mt-12">
+          <div class="onb-step active" id="onbPill1"><span>1</span> Drive</div>
+          <div class="onb-step-line"></div>
+          <div class="onb-step" id="onbPill2"><span>2</span> Base</div>
+          <div class="onb-step-line"></div>
+          <div class="onb-step" id="onbPill3"><span>3</span> Profil</div>
+        </div>
+
+        <!-- ÉTAPE 1 : CHOIX DE CONNEXION GOOGLE DRIVE -->
+        <div id="onbStep1" class="onb-pane mt-12">
+          <div class="onb-hero-box">
+            <div class="small">
+              Dès que vous connectez votre compte Google, l'application crée automatiquement votre base personnelle <code>Pointage_Prudhommes/</code> dans <strong>votre propre Google Drive</strong> (profil, pointages scellés SHA-256 et preuves photos).
+            </div>
+            <div class="tiny text-emerald mt-6">
+              🔒 Aucun serveur tiers — personne d'autre n'a accès à vos données.
+            </div>
+          </div>
+
+          <details class="sub-acc mt-10" id="onbClientIdDetails" open>
+            <summary class="sub-acc-summary">🔑 ID Client Google OAuth 2.0 (gratuit)</summary>
+            <div class="form-grid mt-8">
+              <label class="field">
+                <span>Client ID Google Cloud (<code>...apps.googleusercontent.com</code>)</span>
+                <input type="text" id="onbGoogleClientIdInput" class="input mono input-sm" placeholder="123456789-abc.apps.googleusercontent.com" />
+              </label>
+              <div class="tiny muted">
+                Créez-le gratuitement en 2 min sur Google Cloud Console (scope minimal <code>drive.file</code> — voir <code>GUIDE_GOOGLE_CLOUD_OAUTH.md</code>).
+              </div>
+            </div>
+          </details>
+
+          <div id="onbStep1Error" class="alert-error hidden mt-10"></div>
+
+          <button type="button" id="btnOnbConnectGoogle" class="btn btn-emerald-solid btn-block mt-12">
+            🔐 Connecter mon Google Drive & Créer ma base
+          </button>
+
+          <div class="row-2 mt-10">
+            <button type="button" id="btnOnbUseAppsScript" class="btn btn-dark-outline btn-compact">
+              🔗 Pont Apps Script
+            </button>
+            <button type="button" id="btnOnbUseOffline" class="btn btn-slate btn-compact">
+              📱 Hors-ligne (Local)
+            </button>
+          </div>
+
+          <!-- Sous-panneau rapide Apps Script -->
+          <div id="onbAppsScriptBox" class="drawer mt-10 hidden">
+            <div class="drawer-title">🔗 Connexion rapide via Pont Google Apps Script</div>
+            <div class="form-grid">
+              <label class="field">
+                <span>URL Google Apps Script (<code>.../exec</code>)</span>
+                <input type="url" id="onbScriptUrlInput" class="input mono input-sm" placeholder="https://script.google.com/macros/s/.../exec" />
+              </label>
+              <label class="field">
+                <span>Clé Secrète 256 bits</span>
+                <input type="text" id="onbScriptTokenInput" class="input mono input-sm" placeholder="Votre clé secrète..." />
+              </label>
+              <button type="button" id="btnOnbTestAppsScript" class="btn btn-indigo btn-block">
+                ✅ Valider mon Pont Apps Script
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ÉTAPE 2 : PROVISIONING AUTOMATIQUE DE LA BASE GOOGLE DRIVE -->
+        <div id="onbStep2" class="onb-pane mt-12 hidden">
+          <div id="onbGoogleUserPill" class="drive-account-banner">
+            <div class="drive-account-meta">
+              <span class="drive-mode-dot ok"></span>
+              <div>
+                <div class="small bold" id="onbUserDisplayName">Compte Google connecté</div>
+                <div class="tiny muted" id="onbUserDisplayEmail">--</div>
+              </div>
+            </div>
+            <span class="badge badge-ok">OAuth 2.0</span>
+          </div>
+
+          <div class="onb-checklist mt-12">
+            <div class="onb-check-item" id="onbProvAuth">
+              <span class="onb-check-ico">✅</span>
+              <span class="small">Autorisation sécurisée Google Drive (<code>drive.file</code>)</span>
+            </div>
+            <div class="onb-check-item" id="onbProvFolder">
+              <span class="onb-check-ico">⏳</span>
+              <span class="small">Création / détection du dossier <code>Pointage_Prudhommes/</code></span>
+            </div>
+            <div class="onb-check-item" id="onbProvProfile">
+              <span class="onb-check-ico">⏳</span>
+              <span class="small">Initialisation de <code>profil_utilisateur.json</code></span>
+            </div>
+            <div class="onb-check-item" id="onbProvCsv">
+              <span class="onb-check-ico">⏳</span>
+              <span class="small">Initialisation de la base <code>pointage.csv</code></span>
+            </div>
+            <div class="onb-check-item" id="onbProvPhotos">
+              <span class="onb-check-ico">⏳</span>
+              <span class="small">Préparation du coffre <code>preuves_photos/</code></span>
+            </div>
+          </div>
+
+          <!-- Bandeau restauration si une base existante est détectée -->
+          <div id="onbExistingDbBanner" class="onb-restore-box mt-12 hidden">
+            <div class="small bold text-emerald" id="onbExistingDbTitle">🎉 Base existante détectée !</div>
+            <div class="tiny muted mt-4" id="onbExistingDbSub">
+              Nous avons retrouvé vos données sur votre Google Drive. Voulez-vous tout restaurer sur ce téléphone ?
+            </div>
+            <button type="button" id="btnOnbRestoreNow" class="btn btn-amber-grad btn-block mt-10">
+              ⬇️ Restaurer mes pointages & photos maintenant
+            </button>
+            <div id="onbRestoreProgress" class="tiny text-sky mt-6 hidden"></div>
+          </div>
+
+          <div id="onbStep2Error" class="alert-error hidden mt-10"></div>
+
+          <div class="row-2 mt-12">
+            <button type="button" id="btnOnbBackTo1" class="btn btn-slate">← Retour</button>
+            <button type="button" id="btnOnbToStep3" class="btn btn-emerald-solid" disabled>
+              Mon Profil ➔
+            </button>
+          </div>
+        </div>
+
+        <!-- ÉTAPE 3 : CRÉATION DU PROFIL PERSONNEL -->
+        <div id="onbStep3" class="onb-pane mt-12 hidden">
+          <div class="tiny muted mb-8">
+            Ces informations personnalisent vos rapports PDF et sont enregistrées dans votre <code>profil_utilisateur.json</code> privé (modifiables à tout moment dans l'onglet Profil).
+          </div>
+          <div class="form-grid">
+            <label class="field">
+              <span>Prénom et Nom *</span>
+              <input type="text" id="onbNom" class="input" placeholder="Ex : Prénom NOM" />
+            </label>
+            <label class="field">
+              <span>E-mail personnel</span>
+              <input type="email" id="onbEmail" class="input" placeholder="vous@gmail.com" />
+            </label>
+            <div class="row-2">
+              <label class="field">
+                <span>Employeur / Société</span>
+                <input type="text" id="onbEmployeur" class="input" placeholder="Nom entreprise" />
+              </label>
+              <label class="field">
+                <span>Poste occupé</span>
+                <input type="text" id="onbPoste" class="input" placeholder="Ex : Vendeur" />
+              </label>
+            </div>
+            <div class="row-2">
+              <label class="field">
+                <span>Heures contrat / sem</span>
+                <input type="number" step="0.5" min="1" max="48" id="onbHeures" class="input mono" value="35" />
+              </label>
+              <label class="field">
+                <span>Taux horaire brut (€)</span>
+                <input type="number" step="0.01" min="0" id="onbTaux" class="input mono" value="12.00" />
+              </label>
+            </div>
+            <div class="onb-gps-row">
+              <button type="button" id="btnOnbCaptureGps" class="btn btn-dark-outline btn-block btn-compact">
+                📍 Définir ma position actuelle comme lieu de travail
+              </button>
+              <div id="onbGpsStatus" class="tiny muted mt-4">Optionnel — permet de valider votre présence sur site (rayon 200 m).</div>
+            </div>
+          </div>
+
+          <div class="row-2 mt-12">
+            <button type="button" id="btnOnbBackTo2" class="btn btn-slate">← Retour</button>
+            <button type="button" id="btnOnbFinish" class="btn btn-emerald-solid">
+              ✅ Créer mon profil
+            </button>
+          </div>
         </div>
       </div>
     </div>

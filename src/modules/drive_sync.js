@@ -27,6 +27,23 @@ import { PROFILE_SYNC_KEYS, extractPublicProfileFromSettings } from './constants
 import { genererCertificatScellement } from './audit.js';
 import { parsePointageCsv, parseTimestampMs } from './csv_io.js';
 import { base64ToBlob, blobToBase64, extraireDateNomFichier, isOnlineNow } from './native.js';
+import {
+  fetchPhotoFromDriveOAuth,
+  restoreFromDriveOAuth,
+  syncRegistryAutoOAuth,
+  syncToDriveOAuth
+} from './drive_oauth.js';
+
+/**
+ * Indique si une sauvegarde Google Drive (Direct OAuth2 OU Pont Apps Script) est configurée.
+ */
+export function isDriveConfigured(settings) {
+  if (!settings) return false;
+  if (settings.driveMode === 'oauth') {
+    return Boolean(settings.googleAccessToken || settings.driveRootFolderId || settings.googleUserEmail);
+  }
+  return Boolean((settings.driveScriptUrl || '').trim() && (settings.driveSecretToken || '').trim());
+}
 
 let _syncInProgress = false;
 let _cachedCatalog = null;
@@ -246,6 +263,9 @@ export async function synchroniserRegistreAutoAuDemarrage() {
   if (!online) return { ok: false, offline: true, addedFromRemote: 0 };
 
   const settings = await getSettings();
+  if (settings.driveMode === 'oauth') {
+    return syncRegistryAutoOAuth();
+  }
   const scriptUrl = (settings.driveScriptUrl || '').trim();
   const token = (settings.driveSecretToken || '').trim();
   if (!scriptUrl || !token) return { ok: false, unconfigured: true, addedFromRemote: 0 };
@@ -281,6 +301,9 @@ export async function recupererPhotoDepuisDriveSiAbsente(photoName, hash = '', d
   if (!online) return { record: null, source: 'offline' };
 
   const settings = await getSettings();
+  if (settings.driveMode === 'oauth') {
+    return fetchPhotoFromDriveOAuth(photoName, hash, dateHeure);
+  }
   const scriptUrl = (settings.driveScriptUrl || '').trim();
   const token = (settings.driveSecretToken || '').trim();
   if (!scriptUrl || !token) return { record: null, source: 'unconfigured' };
@@ -376,10 +399,13 @@ export async function synchroniserVersGoogleDrive(onProgress = () => {}, options
   }
 
   const settings = await getSettings();
+  if (settings.driveMode === 'oauth') {
+    return syncToDriveOAuth(onProgress, options);
+  }
   const scriptUrl = (settings.driveScriptUrl || '').trim();
   const token = (settings.driveSecretToken || '').trim();
   if (!scriptUrl || !token) {
-    return { ok: false, unconfigured: true, message: 'Google Drive non configuré (allez dans Drive & PDF).' };
+    return { ok: false, unconfigured: true, message: 'Google Drive non configuré (allez dans Dossier → Google Drive).' };
   }
 
   _syncInProgress = true;
@@ -526,9 +552,12 @@ export async function restaurerDepuisGoogleDrive(onProgress = () => {}, inclureP
   if (!online) throw new Error('Connexion Internet requise pour restaurer depuis Google Drive.');
 
   const settings = await getSettings();
+  if (settings.driveMode === 'oauth') {
+    return restoreFromDriveOAuth(onProgress, inclurePhotos, onBatchProgress);
+  }
   const scriptUrl = (settings.driveScriptUrl || '').trim();
   const token = (settings.driveSecretToken || '').trim();
-  if (!scriptUrl || !token) throw new Error('Configurez d’abord votre lien Google Drive.');
+  if (!scriptUrl || !token) throw new Error('Configurez d’abord votre connexion Google Drive.');
 
   const wakeLock = await acquireScreenWakeLock();
   try {

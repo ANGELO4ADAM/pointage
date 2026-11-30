@@ -74,8 +74,21 @@ export const DEFAULT_SETTINGS = {
   salaireMensuelBrut: 1820.04,
   anneesArrieres: 3,
   // Google Drive & Sécurité locale (JAMAIS exportés dans profil_utilisateur.json)
+  onboardingDone: false,
+  driveMode: 'apps_script', // 'oauth' | 'apps_script' | 'local'
   driveScriptUrl: '',
   driveSecretToken: '',
+  googleClientId: (typeof import.meta !== 'undefined' && import.meta.env?.VITE_GOOGLE_CLIENT_ID) || '',
+  googleAccessToken: '',
+  googleTokenExp: 0,
+  googleUserEmail: '',
+  googleUserName: '',
+  googleUserPicture: '',
+  driveFolderName: 'Pointage_Prudhommes',
+  driveRootFolderId: '',
+  drivePhotosFolderId: '',
+  driveCsvFileId: '',
+  driveProfileFileId: '',
   autoSyncDrive: true,
   pinHash: '',
   pinSalt: ''

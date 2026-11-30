@@ -67,12 +67,19 @@ import {
   partagerOuTelechargerBlob
 } from './modules/native.js';
 import {
+  isDriveConfigured,
   recupererPhotoDepuisDriveSiAbsente,
   restaurerDepuisGoogleDrive,
   synchroniserRegistreAutoAuDemarrage,
   synchroniserVersGoogleDrive,
   testerConnexionDrive
 } from './modules/drive_sync.js';
+import {
+  connectGoogleDriveOAuth,
+  disconnectGoogleDriveOAuth,
+  provisionPersonalDriveDatabase,
+  pushProfileOnlyOAuth
+} from './modules/drive_oauth.js';
 import {
   buildChiffragePdfBlob,
   buildRapportPointagePdfBlob,
@@ -245,7 +252,7 @@ function buildAttachmentFilename(horodatage, attachment) {
 }
 
 function triggerDriveSyncAfterWrite(nomPiece) {
-  if (!currentSettings.autoSyncDrive || !currentSettings.driveScriptUrl || !currentSettings.driveSecretToken) {
+  if (!currentSettings.autoSyncDrive || !isDriveConfigured(currentSettings)) {
     return;
   }
   showToast(
@@ -584,7 +591,7 @@ async function renderSyncHeader() {
     if (pill) pill.className = 'sync-pill sync-off';
     dot.className = 'dot offline';
     txt.textContent = `Hors-ligne (${totalPending})`;
-  } else if (!currentSettings.driveScriptUrl) {
+  } else if (!isDriveConfigured(currentSettings)) {
     if (pill) pill.className = 'sync-pill';
     dot.className = 'dot';
     txt.textContent = 'Local';
@@ -1209,10 +1216,50 @@ async function renderSyncTab() {
     $('profilHeroContract').textContent = `${currentSettings.typeContrat || 'CDI'} • ${hCtr}h • ${Number(currentSettings.joursTravailContrat || 5)}j/sem`;
   }
 
-  // Ouvrir la config avancée Drive uniquement si pas encore configuré
+  // Bandeau état Google Drive (Direct OAuth2 vs Pont Apps Script vs Local)
+  const dmDot = $('driveModeDot');
+  const dmTitle = $('driveModeTitle');
+  const dmSub = $('driveModeSub');
+  const btnDisc = $('btnDisconnectGoogle');
+  const pDriveBadge = $('profilDriveBadge');
+  if (currentSettings.driveMode === 'oauth' && isDriveConfigured(currentSettings)) {
+    const expired = !currentSettings.googleAccessToken || Number(currentSettings.googleTokenExp || 0) <= Date.now();
+    if (dmDot) dmDot.className = `drive-mode-dot ${expired ? 'warn' : 'ok'}`;
+    if (dmTitle) dmTitle.textContent = `☁️ Google Drive Direct${currentSettings.googleUserName ? ` • ${currentSettings.googleUserName}` : ''}`;
+    if (dmSub) {
+      dmSub.textContent = expired
+        ? `${currentSettings.googleUserEmail || 'Compte connecté'} • Session à renouveler au prochain clic Synchroniser`
+        : `${currentSettings.googleUserEmail || 'Compte connecté'} • Dossier ${currentSettings.driveFolderName || 'Pointage_Prudhommes'}/`;
+    }
+    if (btnDisc) btnDisc.classList.remove('hidden');
+    if (pDriveBadge) {
+      pDriveBadge.textContent = `☁️ ${currentSettings.googleUserEmail || 'Google Drive'}`;
+      pDriveBadge.className = 'badge badge-ok';
+    }
+  } else if (currentSettings.driveScriptUrl && currentSettings.driveSecretToken) {
+    if (dmDot) dmDot.className = 'drive-mode-dot ok';
+    if (dmTitle) dmTitle.textContent = '🔗 Pont Google Apps Script actif';
+    if (dmSub) dmSub.textContent = 'Sauvegarde automatique vers votre Google Drive (clé 256 bits)';
+    if (btnDisc) btnDisc.classList.add('hidden');
+    if (pDriveBadge) {
+      pDriveBadge.textContent = '🔗 Drive Apps Script';
+      pDriveBadge.className = 'badge badge-ok';
+    }
+  } else {
+    if (dmDot) dmDot.className = 'drive-mode-dot';
+    if (dmTitle) dmTitle.textContent = '📱 Mode Local (hors-ligne)';
+    if (dmSub) dmSub.textContent = 'Connectez votre Google Drive pour sauvegarder automatiquement votre profil et vos preuves';
+    if (btnDisc) btnDisc.classList.add('hidden');
+    if (pDriveBadge) {
+      pDriveBadge.textContent = '📱 Local uniquement';
+      pDriveBadge.className = 'badge';
+    }
+  }
+
+  // Ouvrir la config avancée Apps Script uniquement si mode Apps Script non configuré et pas OAuth
   const driveCfgAcc = $('driveConfigDetails');
-  if (driveCfgAcc && (!currentSettings.driveScriptUrl || !currentSettings.driveSecretToken)) {
-    driveCfgAcc.open = true;
+  if (driveCfgAcc && currentSettings.driveMode !== 'oauth' && (!currentSettings.driveScriptUrl || !currentSettings.driveSecretToken)) {
+    driveCfgAcc.open = false;
   }
 
   // Réglages Rappels & Géofencing 200 m
@@ -1470,9 +1517,12 @@ function bindEvents() {
     await saveSettings(patch);
     await refreshAll();
     showToast('✅ Profil & Contrat enregistrés localement !', 'success', 3500);
-    if (currentSettings.autoSyncDrive && currentSettings.driveScriptUrl && currentSettings.driveSecretToken) {
-      synchroniserVersGoogleDrive().then(async (res) => {
-        if (res.ok) {
+    if (currentSettings.autoSyncDrive && isDriveConfigured(currentSettings)) {
+      const pushPromise = currentSettings.driveMode === 'oauth'
+        ? pushProfileOnlyOAuth(currentSettings)
+        : synchroniserVersGoogleDrive();
+      pushPromise.then(async (res) => {
+        if (res?.ok) {
           await refreshAll();
           showToast('☁️ Profil & Contrat sauvegardés dans profil_utilisateur.json sur Drive !', 'success', 4000);
         }
@@ -1667,7 +1717,7 @@ function bindEvents() {
   $('btnSaveDriveCfg').addEventListener('click', async () => {
     const url = $('driveUrlInput').value.trim();
     const token = $('driveTokenInput').value.trim();
-    await saveSettings({ driveScriptUrl: url, driveSecretToken: token });
+    await saveSettings({ driveMode: 'apps_script', driveScriptUrl: url, driveSecretToken: token, onboardingDone: true });
     currentSettings = await getSettings();
     try {
       $('syncStatusBox').textContent = 'Test de connexion vers Google Drive...';
@@ -1698,7 +1748,7 @@ function bindEvents() {
     try {
       const res = await synchroniserVersGoogleDrive((msg) => {
         $('syncStatusBox').textContent = `⏳ ${msg}`;
-      });
+      }, { interactive: true });
       if (!res.ok) {
         showToast(res.message, res.offline ? 'info' : 'error');
         $('syncStatusBox').textContent = res.message;
@@ -1900,11 +1950,328 @@ function bindEvents() {
   // Auto-sync à la reconnexion réseau
   onNetworkReconnect(async () => {
     await renderSyncHeader();
-    if (currentSettings?.autoSyncDrive && currentSettings?.driveScriptUrl && currentSettings?.driveSecretToken) {
+    if (currentSettings?.autoSyncDrive && isDriveConfigured(currentSettings)) {
       const counts = await getPendingSyncCounts();
       if (counts.pendingEvents + counts.pendingPhotos > 0) {
         synchroniserVersGoogleDrive().then(() => refreshAll()).catch(() => {});
       }
+    }
+  });
+
+  bindOnboardingEvents();
+}
+
+// --- ASSISTANT PREMIER LANCEMENT (ONBOARDING GOOGLE DRIVE & PROFIL) ---
+let onbCapturedGps = null;
+let onbLastProvResult = null;
+let onbSourceMode = 'oauth'; // 'oauth' | 'apps_script' | 'local'
+
+function setOnboardingStep(stepNum) {
+  [1, 2, 3].forEach((n) => {
+    const pane = $(`onbStep${n}`);
+    const pill = $(`onbPill${n}`);
+    if (pane) pane.classList.toggle('hidden', n !== stepNum);
+    if (pill) {
+      pill.classList.toggle('active', n === stepNum);
+      pill.classList.toggle('done', n < stepNum);
+    }
+  });
+}
+
+function setProvItemState(id, state, text = null) {
+  const el = $(id);
+  if (!el) return;
+  el.classList.remove('done', 'error');
+  const ico = el.querySelector('.onb-check-ico');
+  const lbl = el.querySelector('.small');
+  if (state === 'done') {
+    el.classList.add('done');
+    if (ico) ico.textContent = '✅';
+  } else if (state === 'error') {
+    el.classList.add('error');
+    if (ico) ico.textContent = '❌';
+  } else if (state === 'running') {
+    if (ico) ico.textContent = '⏳';
+  } else {
+    if (ico) ico.textContent = '○';
+  }
+  if (text && lbl) lbl.textContent = text;
+}
+
+function prefillOnboardingProfileForm(prefill = {}) {
+  const isFreshDefault = currentEvents.length === 0 && !currentSettings?.onboardingDone;
+  const fallbackNom = isFreshDefault ? '' : (currentSettings?.salarieNom || '');
+  const fallbackEnt = isFreshDefault ? '' : (currentSettings?.entrepriseNom || '');
+
+  $('onbNom').value = prefill.salarieNom || prefill.googleUserName || currentSettings?.googleUserName || fallbackNom;
+  $('onbEmail').value = prefill.salarieEmail || prefill.googleUserEmail || currentSettings?.googleUserEmail || currentSettings?.salarieEmail || '';
+  $('onbEmployeur').value = prefill.entrepriseNom || fallbackEnt;
+  $('onbPoste').value = prefill.salariePoste || currentSettings?.salariePoste || '';
+  $('onbHeures').value = String(prefill.heuresContratHebdo || currentSettings?.heuresContratHebdo || 35);
+  $('onbTaux').value = String(Number(prefill.tauxHoraireBrut || currentSettings?.tauxHoraireBrut || 12).toFixed(2));
+  onbCapturedGps = null;
+  $('onbGpsStatus').textContent = 'Optionnel — permet de valider votre présence sur site (rayon 200 m).';
+}
+
+function openOnboardingWizard({ allowClose = true } = {}) {
+  onbLastProvResult = null;
+  onbCapturedGps = null;
+  $('btnOnbClose')?.classList.toggle('hidden', !allowClose);
+  $('onbStep1Error')?.classList.add('hidden');
+  $('onbStep2Error')?.classList.add('hidden');
+  $('onbExistingDbBanner')?.classList.add('hidden');
+  $('onbAppsScriptBox')?.classList.add('hidden');
+
+  const cidInput = $('onbGoogleClientIdInput');
+  const cidDetails = $('onbClientIdDetails');
+  if (cidInput) {
+    cidInput.value = currentSettings?.googleClientId || '';
+    if (cidDetails) cidDetails.open = !cidInput.value.trim();
+  }
+  if ($('onbScriptUrlInput')) $('onbScriptUrlInput').value = currentSettings?.driveScriptUrl || '';
+  if ($('onbScriptTokenInput')) $('onbScriptTokenInput').value = currentSettings?.driveSecretToken || '';
+
+  setOnboardingStep(1);
+  $('onboardingOverlay')?.classList.remove('hidden');
+}
+
+function bindOnboardingEvents() {
+  $('btnOpenOnboarding')?.addEventListener('click', () => openOnboardingWizard({ allowClose: true }));
+  $('btnProfilOpenOnboarding')?.addEventListener('click', () => openOnboardingWizard({ allowClose: true }));
+  $('btnOnbClose')?.addEventListener('click', () => $('onboardingOverlay')?.classList.add('hidden'));
+
+  $('btnDisconnectGoogle')?.addEventListener('click', async () => {
+    if (!confirm('Déconnecter ce compte Google Drive de l’application ? (Vos fichiers restent intacts sur votre Drive.)')) return;
+    await disconnectGoogleDriveOAuth();
+    await refreshAll();
+    showToast('🔌 Compte Google Drive déconnecté (données locales conservées).', 'info', 4000);
+  });
+
+  $('btnOnbUseAppsScript')?.addEventListener('click', () => {
+    $('onbAppsScriptBox')?.classList.toggle('hidden');
+  });
+
+  $('btnOnbTestAppsScript')?.addEventListener('click', async () => {
+    const url = ($('onbScriptUrlInput')?.value || '').trim();
+    const token = ($('onbScriptTokenInput')?.value || '').trim();
+    const errBox = $('onbStep1Error');
+    errBox?.classList.add('hidden');
+    if (!url || !token) {
+      if (errBox) {
+        errBox.textContent = 'Renseignez l’URL Apps Script et votre clé secrète 256 bits.';
+        errBox.classList.remove('hidden');
+      }
+      return;
+    }
+    try {
+      const btn = $('btnOnbTestAppsScript');
+      btn.disabled = true;
+      btn.textContent = '⏳ Vérification du Pont Apps Script...';
+      await testerConnexionDrive(url, token);
+      await saveSettings({
+        driveMode: 'apps_script',
+        driveScriptUrl: url,
+        driveSecretToken: token
+      });
+      currentSettings = await getSettings();
+      onbSourceMode = 'apps_script';
+      prefillOnboardingProfileForm();
+      setOnboardingStep(3);
+      showToast('✅ Pont Google Apps Script connecté !', 'success');
+    } catch (err) {
+      if (errBox) {
+        errBox.textContent = `❌ ${err.message || err}`;
+        errBox.classList.remove('hidden');
+      }
+    } finally {
+      const btn = $('btnOnbTestAppsScript');
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '✅ Valider mon Pont Apps Script';
+      }
+    }
+  });
+
+  $('btnOnbUseOffline')?.addEventListener('click', async () => {
+    onbSourceMode = 'local';
+    if (!isDriveConfigured(currentSettings)) {
+      await saveSettings({ driveMode: 'local' });
+      currentSettings = await getSettings();
+    }
+    prefillOnboardingProfileForm();
+    setOnboardingStep(3);
+  });
+
+  // Étape 1 -> Étape 2 : Connexion Google Drive OAuth 2.0 + Auto-Provisioning base personnelle
+  $('btnOnbConnectGoogle')?.addEventListener('click', async () => {
+    const errBox = $('onbStep1Error');
+    const btn = $('btnOnbConnectGoogle');
+    errBox?.classList.add('hidden');
+    const clientId = ($('onbGoogleClientIdInput')?.value || '').trim();
+    if (!clientId) {
+      if ($('onbClientIdDetails')) $('onbClientIdDetails').open = true;
+      if (errBox) {
+        errBox.textContent = 'Renseignez votre Client ID Google OAuth 2.0 (gratuit sur Google Cloud Console — voir GUIDE_GOOGLE_CLOUD_OAUTH.md), ou choisissez « Pont Apps Script » / « Hors-ligne ».';
+        errBox.classList.remove('hidden');
+      }
+      return;
+    }
+
+    try {
+      btn.disabled = true;
+      btn.textContent = '⏳ Ouverture de la connexion Google...';
+      const auth = await connectGoogleDriveOAuth(clientId, { prompt: 'select_account' });
+      currentSettings = await getSettings();
+      onbSourceMode = 'oauth';
+
+      // Passage à l'étape 2 : Provisioning en direct
+      setOnboardingStep(2);
+      $('btnOnbToStep3').disabled = true;
+      $('onbStep2Error')?.classList.add('hidden');
+      $('onbExistingDbBanner')?.classList.add('hidden');
+      $('onbUserDisplayName').textContent = auth.name || 'Compte Google connecté';
+      $('onbUserDisplayEmail').textContent = auth.email || 'Accès Drive sécurisé (drive.file)';
+
+      setProvItemState('onbProvAuth', 'done', `Connecté en tant que ${auth.email || auth.name || 'utilisateur Google'}`);
+      setProvItemState('onbProvFolder', 'running');
+      setProvItemState('onbProvProfile', 'pending');
+      setProvItemState('onbProvCsv', 'pending');
+      setProvItemState('onbProvPhotos', 'pending');
+
+      const prov = await provisionPersonalDriveDatabase(auth.accessToken, (stepKey, status, label) => {
+        const map = {
+          folder: 'onbProvFolder',
+          photos: 'onbProvPhotos',
+          profile: 'onbProvProfile',
+          csv: 'onbProvCsv'
+        };
+        if (map[stepKey]) setProvItemState(map[stepKey], status, label);
+      });
+
+      onbLastProvResult = prov;
+      currentSettings = await getSettings();
+
+      // Si une base existante avec pointages ou photos est détectée, proposer la restauration 1-clic
+      if (prov.existingEventsCount > 0 || prov.existingPhotosCount > 0) {
+        $('onbExistingDbTitle').textContent = `🎉 Base existante détectée : ${prov.existingEventsCount} pointage(s) & ${prov.existingPhotosCount} photo(s)`;
+        $('onbExistingDbBanner')?.classList.remove('hidden');
+      }
+
+      prefillOnboardingProfileForm({
+        ...(prov.existingProfile || {}),
+        googleUserName: auth.name,
+        googleUserEmail: auth.email
+      });
+      $('btnOnbToStep3').disabled = false;
+      showToast('✅ Base personnelle prête dans votre Google Drive !', 'success', 4000);
+    } catch (err) {
+      if ($('onbStep2') && !$('onbStep2').classList.contains('hidden')) {
+        $('onbStep2Error').textContent = `❌ ${err.message || err}`;
+        $('onbStep2Error').classList.remove('hidden');
+      } else if (errBox) {
+        errBox.textContent = `❌ ${err.message || err}`;
+        errBox.classList.remove('hidden');
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '🔐 Connecter mon Google Drive & Créer ma base';
+    }
+  });
+
+  // Restauration 1-clic depuis l'étape 2 si base existante détectée
+  $('btnOnbRestoreNow')?.addEventListener('click', async () => {
+    const btn = $('btnOnbRestoreNow');
+    const prog = $('onbRestoreProgress');
+    try {
+      btn.disabled = true;
+      btn.textContent = '⏳ Restauration en cours...';
+      prog?.classList.remove('hidden');
+      const res = await restaurerDepuisGoogleDrive((msg) => {
+        if (prog) prog.textContent = `⬇️ ${msg}`;
+      }, true);
+      await refreshAll();
+      prefillOnboardingProfileForm(currentSettings);
+      if (prog) {
+        prog.textContent = `✅ Restauré : ${res.eventsRestaures} pointage(s) et ${res.photosRestaurees} photo(s) !`;
+      }
+      btn.textContent = '✅ Données restaurées !';
+      showToast(`🎉 ${res.eventsRestaures} pointage(s) restaurés depuis votre Google Drive !`, 'success', 4500);
+    } catch (err) {
+      if (prog) prog.textContent = `❌ ${err.message || err}`;
+      btn.disabled = false;
+      btn.textContent = '⬇️ Réessayer la restauration';
+    }
+  });
+
+  $('btnOnbBackTo1')?.addEventListener('click', () => setOnboardingStep(1));
+  $('btnOnbToStep3')?.addEventListener('click', () => setOnboardingStep(3));
+  $('btnOnbBackTo2')?.addEventListener('click', () => setOnboardingStep(onbSourceMode === 'oauth' ? 2 : 1));
+
+  $('btnOnbCaptureGps')?.addEventListener('click', async () => {
+    const st = $('onbGpsStatus');
+    if (st) st.textContent = '⏳ Lecture de votre position GPS actuelle...';
+    const gps = await obtenirPositionGPS(10000);
+    if (!gps) {
+      if (st) st.textContent = '⚠️ Impossible de lire le GPS (vérifiez la localisation ou configurez-le plus tard dans Profil).';
+      return;
+    }
+    onbCapturedGps = gps;
+    if (st) st.textContent = `✅ Position enregistrée : ${gps.lat.toFixed(5)}, ${gps.lon.toFixed(5)} (±${gps.accuracy || 0} m)`;
+  });
+
+  // Finalisation Étape 3 : Enregistrement local + Push profil_utilisateur.json vers Google Drive
+  $('btnOnbFinish')?.addEventListener('click', async () => {
+    const nom = ($('onbNom')?.value || '').trim();
+    if (!nom) {
+      showToast('Indiquez au moins votre Prénom et Nom pour créer votre profil.', 'error');
+      $('onbNom')?.focus();
+      return;
+    }
+    const btn = $('btnOnbFinish');
+    btn.disabled = true;
+    btn.textContent = '⏳ Enregistrement...';
+    try {
+      const taux = Math.max(0, Number($('onbTaux')?.value) || 12);
+      const heures = Math.max(1, Math.min(48, Number($('onbHeures')?.value) || 35));
+      const patch = {
+        salarieNom: nom,
+        salarieEmail: ($('onbEmail')?.value || '').trim(),
+        entrepriseNom: ($('onbEmployeur')?.value || '').trim() || currentSettings.entrepriseNom,
+        salariePoste: ($('onbPoste')?.value || '').trim(),
+        heuresContratHebdo: heures,
+        tauxHoraireBrut: taux,
+        salaireMensuelBrut: Math.round(taux * 151.67 * 100) / 100,
+        onboardingDone: true
+      };
+      if (onbCapturedGps) {
+        patch.gpsLat = onbCapturedGps.lat;
+        patch.gpsLon = onbCapturedGps.lon;
+      }
+      await saveSettings(patch);
+      currentSettings = await getSettings();
+
+      if (currentSettings.driveMode === 'oauth' && isDriveConfigured(currentSettings)) {
+        try {
+          await pushProfileOnlyOAuth(currentSettings);
+        } catch {
+          // Sera poussé automatiquement à la prochaine synchro
+        }
+      } else if (currentSettings.driveMode === 'apps_script' && isDriveConfigured(currentSettings)) {
+        synchroniserVersGoogleDrive().catch(() => {});
+      }
+
+      $('onboardingOverlay')?.classList.add('hidden');
+      await refreshAll();
+      showToast(
+        currentSettings.driveMode === 'oauth'
+          ? `🎉 Bienvenue ${nom} ! Profil & base Google Drive prêts.`
+          : `🎉 Bienvenue ${nom} ! Votre profil est prêt.`,
+        'success',
+        4500
+      );
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '✅ Créer mon profil';
     }
   });
 }
@@ -1923,7 +2290,7 @@ async function init() {
 
   // Auto-récupération + auto-envoi des pointages hors-ligne en attente au démarrage
   const autoPullFromDrive = () => {
-    if (!currentSettings?.driveScriptUrl || !currentSettings?.driveSecretToken) return;
+    if (!isDriveConfigured(currentSettings)) return;
     synchroniserRegistreAutoAuDemarrage().then(async (res) => {
       if (res.ok && res.addedFromRemote > 0) {
         await refreshAll();
@@ -1940,6 +2307,19 @@ async function init() {
         }
       }
     }).catch(() => {});
+  };
+
+  // Déclenchement automatique de l'assistant premier lancement UNIQUEMENT pour un nouvel utilisateur vierge
+  const maybeLaunchFirstRunOnboarding = async () => {
+    const hasExisting = currentEvents.length > 0 || isDriveConfigured(currentSettings);
+    if (hasExisting && !currentSettings.onboardingDone) {
+      await saveSettings({ onboardingDone: true });
+      currentSettings = await getSettings();
+      return;
+    }
+    if (!currentSettings.onboardingDone && !hasExisting) {
+      openOnboardingWizard({ allowClose: false });
+    }
   };
 
   initBatteryMonitor();
@@ -1968,6 +2348,7 @@ async function init() {
       if (!initialBootDone) {
         initialBootDone = true;
         await refreshAll();
+        await maybeLaunchFirstRunOnboarding();
         autoPullFromDrive();
         checkGpsLive(true);
       }
@@ -1994,6 +2375,7 @@ async function init() {
   } else {
     initialBootDone = true;
     await refreshAll();
+    await maybeLaunchFirstRunOnboarding();
     autoPullFromDrive();
     checkGpsLive(true);
   }
