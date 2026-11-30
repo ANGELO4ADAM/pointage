@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Politique de confidentialité — Pointage Prud'hommes</title>
+  <meta name="description" content="Politique de confidentialité et conformité Google API Services User Data Policy (Limited Use) de l'application Pointage Prud'hommes." />
+  <style>
+    :root {
+      --bg: #070b14;
+      --card: rgba(15, 23, 42, 0.9);
+      --border: rgba(51, 65, 85, 0.72);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --emerald: #10b981;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: radial-gradient(circle at 50% -10%, rgba(16, 185, 129, 0.14), var(--bg) 48%);
+      color: var(--text);
+      line-height: 1.7;
+    }
+    .wrap { max-width: 860px; margin: 0 auto; padding: 28px 20px 64px; }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand { font-size: 18px; font-weight: 900; color: var(--text); text-decoration: none; }
+    nav { display: flex; gap: 10px; flex-wrap: wrap; }
+    nav a {
+      color: var(--text);
+      text-decoration: none;
+      font-size: 13.5px;
+      font-weight: 600;
+      padding: 7px 13px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: rgba(15, 23, 42, 0.65);
+    }
+    nav a:hover { border-color: var(--emerald); color: #34d399; }
+    main {
+      margin-top: 26px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 22px;
+      padding: 28px 24px;
+    }
+    h1 { margin: 0 0 6px; font-size: 28px; }
+    .meta { font-size: 13px; color: var(--muted); margin-bottom: 24px; }
+    h2 {
+      margin: 26px 0 10px;
+      font-size: 18px;
+      color: #34d399;
+      border-bottom: 1px solid rgba(51, 65, 85, 0.55);
+      padding-bottom: 6px;
+    }
+    p, li { font-size: 14.5px; color: #cbd5e1; }
+    ul { padding-left: 20px; }
+    li { margin-bottom: 6px; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      background: rgba(2, 6, 23, 0.85);
+      padding: 2px 6px;
+      border-radius: 6px;
+      font-size: 12.5px;
+      color: #34d399;
+    }
+    .notice {
+      background: rgba(16, 185, 129, 0.1);
+      border: 1px solid rgba(16, 185, 129, 0.4);
+      border-radius: 14px;
+      padding: 14px 16px;
+      margin: 16px 0;
+    }
+    .notice strong { color: #6ee7b7; }
+    a { color: #38bdf8; }
+    footer {
+      margin-top: 28px;
+      text-align: center;
+      font-size: 13px;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <a class="brand" href="./">🛡️ Pointage Prud'hommes</a>
+      <nav>
+        <a href="./">Accueil</a>
+        <a href="./privacy.html">Politique de confidentialité</a>
+        <a href="./terms.html">Conditions d'utilisation</a>
+      </nav>
+    </header>
+
+    <main>
+      <h1>Politique de confidentialité</h1>
+      <div class="meta">
+        Application : <strong>Pointage Prud'hommes</strong> • Dernière mise à jour : <strong>30 novembre 2026</strong>
+      </div>
+
+      <div class="notice">
+        <strong>Principe fondamental (Zéro serveur tiers) :</strong> Pointage Prud'hommes fonctionne selon une architecture 100 % locale (<em>Local-First</em>). L'éditeur ne possède aucun serveur central, ne collecte aucune donnée personnelle et n'a jamais accès à vos pointages, vos photos ni à votre Google Drive.
+      </div>
+
+      <h2>1. Données traitées par l'application</h2>
+      <p>Toutes les informations saisies dans <strong>Pointage Prud'hommes</strong> sont stockées exclusivement sur votre appareil (base locale IndexedDB) et, si vous activez la sauvegarde cloud, dans <strong>votre propre Google Drive personnel</strong> :</p>
+      <ul>
+        <li><strong>Informations de profil et contrat</strong> (saisies volontairement) : nom, prénom, e-mail, employeur, poste, durée contractuelle hebdomadaire, taux horaire brut et coordonnées GPS du lieu de travail.</li>
+        <li><strong>Registre de pointage</strong> : dates/heures d'entrée, de pause et de sortie, observations, empreintes cryptographiques SHA-256 et coordonnées GPS ponctuelles lors des pointages (uniquement si vous autorisez la localisation).</li>
+        <li><strong>Pièces justificatives</strong> : photos et documents PDF que vous choisissez de joindre à vos pointages.</li>
+      </ul>
+
+      <h2>2. Accès aux données Google (Google OAuth 2.0 &amp; Drive API)</h2>
+      <p>La connexion à Google Drive est entièrement facultative (l'application fonctionne aussi 100 % hors-ligne). Lorsque vous choisissez de connecter votre compte Google, l'application demande exclusivement les autorisations minimales suivantes :</p>
+      <ul>
+        <li><code>https://www.googleapis.com/auth/drive.file</code> : permet uniquement de créer, lire et mettre à jour les fichiers créés par l'application dans votre dossier personnel <code>Pointage_Prudhommes/</code> (<code>profil_utilisateur.json</code>, <code>pointage.csv</code>, <code>pointage.csv.sha256</code>, <code>certificat_scellement.json</code> et le sous-dossier <code>preuves_photos/</code>). L'application n'a accès à aucun autre fichier de votre Google Drive.</li>
+        <li><code>openid</code>, <code>email</code>, <code>profile</code> : utilisés uniquement pour afficher votre nom et votre adresse e-mail dans l'interface de l'application afin de vous confirmer le compte Google connecté.</li>
+      </ul>
+
+      <h2>3. Conformité Google API Services User Data Policy (Limited Use)</h2>
+      <div class="notice">
+        <p style="margin:0;">
+          <strong>Google API Services User Data Policy — Limited Use Disclosure:</strong><br />
+          <em>Pointage Prud'hommes</em>'s use and transfer to any other app of information received from Google APIs will adhere to the
+          <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank" rel="noopener noreferrer">Google API Services User Data Policy</a>,
+          including the Limited Use requirements.
+        </p>
+      </div>
+      <ul>
+        <li><strong>Aucun partage ni vente de données</strong> : vos données Google ne sont jamais transmises à des tiers, ni vendues, ni utilisées à des fins publicitaires ou de profilage.</li>
+        <li><strong>Aucune utilisation pour l'entraînement d'IA / ML</strong> : les données issues des API Google Workspace ne sont jamais utilisées pour développer, améliorer ou entraîner des modèles d'intelligence artificielle ou d'apprentissage automatique généralisés.</li>
+        <li><strong>Sécurité des jetons</strong> : le jeton d'accès OAuth 2.0 temporaire est conservé uniquement en mémoire locale sur votre appareil pour communiquer directement avec les serveurs officiels Google (<code>googleapis.com</code>) via HTTPS et n'est jamais inclus dans les fichiers exportés (<code>profil_utilisateur.json</code>, PDF ou ZIP).</li>
+      </ul>
+
+      <h2>4. Conservation, contrôle et suppression de vos données</h2>
+      <p>Vous gardez à tout moment le contrôle total (RGPD) sur l'ensemble de vos données :</p>
+      <ul>
+        <li><strong>Déconnexion</strong> : vous pouvez déconnecter votre compte Google à tout moment depuis l'onglet <em>Dossier → Déconnecter</em>.</li>
+        <li><strong>Révocation Google</strong> : vous pouvez révoquer l'autorisation de l'application à tout moment sur <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener noreferrer">myaccount.google.com/permissions</a>.</li>
+        <li><strong>Suppression complète</strong> : supprimez simplement le dossier <code>Pointage_Prudhommes/</code> dans votre Google Drive et/ou désinstallez l'application de votre téléphone pour effacer définitivement toutes vos données.</li>
+      </ul>
+
+      <h2>5. Autorisations de l'appareil Android</h2>
+      <ul>
+        <li><strong>Appareil photo</strong> : utilisé uniquement lorsque vous choisissez de prendre une photo justificative.</li>
+        <li><strong>Localisation (GPS)</strong> : utilisée uniquement pour vérifier votre présence sur votre lieu de travail au moment du pointage.</li>
+        <li><strong>Notifications</strong> : utilisées uniquement pour vos rappels locaux d'entrée, de pause et de sortie.</li>
+      </ul>
+
+      <h2>6. Contact</h2>
+      <p>
+        Pour toute question relative à la confidentialité ou à vos données personnelles, vous pouvez ouvrir un ticket sur le dépôt officiel :
+        <a href="https://github.com/ANGELO4ADAM/pointage/issues" target="_blank" rel="noopener noreferrer">github.com/ANGELO4ADAM/pointage/issues</a>.
+      </p>
+    </main>
+
+    <footer>
+      <a href="./">← Retour à l'accueil</a> · <a href="./terms.html">Conditions d'utilisation</a>
+    </footer>
+  </div>
+</body>
+</html>

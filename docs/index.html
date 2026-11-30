@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pointage Prud'hommes — Application Mobile Local-First & Google Drive</title>
+  <meta name="description" content="Application mobile autonome et confidentielle de suivi du temps de travail scellé SHA-256 avec sauvegarde directe sur votre propre Google Drive." />
+  <style>
+    :root {
+      --bg: #070b14;
+      --card: rgba(15, 23, 42, 0.88);
+      --border: rgba(51, 65, 85, 0.7);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --emerald: #10b981;
+      --emerald-soft: rgba(16, 185, 129, 0.14);
+      --sky: #38bdf8;
+      --amber: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: radial-gradient(circle at 50% -10%, rgba(16, 185, 129, 0.18), var(--bg) 52%);
+      color: var(--text);
+      line-height: 1.65;
+      min-height: 100vh;
+    }
+    .wrap {
+      max-width: 880px;
+      margin: 0 auto;
+      padding: 28px 20px 64px;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 14px;
+      padding-bottom: 22px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      text-decoration: none;
+      color: var(--text);
+    }
+    .shield {
+      width: 44px;
+      height: 44px;
+      border-radius: 14px;
+      background: linear-gradient(135deg, #10b981, #059669);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 8px 24px rgba(16, 185, 129, 0.35);
+      color: #022c22;
+      flex-shrink: 0;
+    }
+    .brand-title { font-size: 19px; font-weight: 900; letter-spacing: -0.3px; }
+    .brand-sub { font-size: 12px; color: var(--muted); }
+    nav { display: flex; gap: 10px; flex-wrap: wrap; }
+    nav a {
+      color: var(--text);
+      text-decoration: none;
+      font-size: 13.5px;
+      font-weight: 600;
+      padding: 8px 14px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: rgba(15, 23, 42, 0.65);
+    }
+    nav a:hover { border-color: var(--emerald); color: #34d399; }
+    .hero {
+      margin-top: 34px;
+      padding: 32px 26px;
+      border-radius: 24px;
+      background: var(--card);
+      border: 1px solid rgba(16, 185, 129, 0.32);
+      box-shadow: 0 24px 48px rgba(0, 0, 0, 0.45);
+    }
+    .pill {
+      display: inline-block;
+      padding: 4px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      background: var(--emerald-soft);
+      color: #34d399;
+      border: 1px solid rgba(16, 185, 129, 0.4);
+      margin-bottom: 14px;
+    }
+    h1 {
+      margin: 0 0 12px;
+      font-size: clamp(26px, 4.5vw, 38px);
+      line-height: 1.18;
+      letter-spacing: -0.6px;
+    }
+    .lead {
+      font-size: 16px;
+      color: #cbd5e1;
+      margin: 0 0 22px;
+      max-width: 720px;
+    }
+    .cta-row { display: flex; flex-wrap: wrap; gap: 12px; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 18px;
+      border-radius: 14px;
+      font-weight: 700;
+      font-size: 14px;
+      text-decoration: none;
+    }
+    .btn-primary {
+      background: linear-gradient(135deg, #10b981, #059669);
+      color: #022c22;
+    }
+    .btn-outline {
+      border: 1px solid var(--border);
+      color: var(--text);
+      background: rgba(15, 23, 42, 0.8);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 16px;
+      margin-top: 26px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 20px;
+    }
+    .card h2 {
+      margin: 0 0 8px;
+      font-size: 16px;
+      color: #fff;
+    }
+    .card p {
+      margin: 0;
+      font-size: 14px;
+      color: var(--muted);
+    }
+    .drive-box {
+      margin-top: 26px;
+      padding: 22px;
+      border-radius: 20px;
+      background: var(--card);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+    }
+    .drive-box h2 { margin: 0 0 10px; font-size: 18px; color: #7dd3fc; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      background: rgba(2, 6, 23, 0.8);
+      padding: 2px 6px;
+      border-radius: 6px;
+      font-size: 12.5px;
+      color: #34d399;
+    }
+    ul { padding-left: 20px; margin: 10px 0 0; color: #cbd5e1; font-size: 14.5px; }
+    li { margin-bottom: 6px; }
+    footer {
+      margin-top: 40px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    footer a { color: #34d399; text-decoration: none; }
+    footer a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <a class="brand" href="./">
+        <div class="shield" aria-hidden="true">
+          <svg width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75L11.25 15 15 9.75m-3-7.036A11.959 11.959 0 013.598 6 11.99 11.99 0 003 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285z" />
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">Pointage Prud'hommes</div>
+          <div class="brand-sub">Suivi horaire scellé SHA-256 • Local-First &amp; Google Drive</div>
+        </div>
+      </a>
+      <nav aria-label="Navigation principale">
+        <a href="./">Accueil</a>
+        <a href="./privacy.html">Politique de confidentialité</a>
+        <a href="./terms.html">Conditions d'utilisation</a>
+      </nav>
+    </header>
+
+    <section class="hero">
+      <span class="pill">100 % Personnel • Zéro serveur tiers • SHA-256</span>
+      <h1>Enregistrez vos horaires de travail en toute confidentialité, sauvegardés dans votre propre Google Drive.</h1>
+      <p class="lead">
+        <strong>Pointage Prud'hommes</strong> est une application mobile <em>Local-First</em> conçue pour permettre à chaque salarié d'enregistrer ses heures d'entrée, de pause et de sortie, d'y associer des justificatifs horodatés (GPS, photos EXIF, PDF) et de conserver sa propre base de données personnelle dans son propre compte Google Drive.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="./privacy.html">🔒 Lire la Politique de confidentialité</a>
+        <a class="btn btn-outline" href="https://github.com/ANGELO4ADAM/pointage" target="_blank" rel="noopener noreferrer">📦 Code source sur GitHub</a>
+      </div>
+    </section>
+
+    <div class="grid">
+      <article class="card">
+        <h2>⏱️ Pointage horodaté SHA-256</h2>
+        <p>Enregistrement séquentiel des entrées, pauses et sorties avec empreinte cryptographique SHA-256, géolocalisation optionnelle sur site et pièces justificatives.</p>
+      </article>
+      <article class="card">
+        <h2>☁️ Architecture « Bring Your Own Drive »</h2>
+        <p>Aucune donnée n'est envoyée sur un serveur tiers. Chaque utilisateur stocke son profil, son registre <code>pointage.csv</code> et ses photos exclusivement sur son propre Google Drive.</p>
+      </article>
+      <article class="card">
+        <h2>📄 Exports PDF &amp; Kit Avocat</h2>
+        <p>Génération locale sur l'appareil de rapports journaliers, synthèses hebdomadaires et archives ZIP avec manifeste SHA-256 directement partageables avec un conseil.</p>
+      </article>
+    </div>
+
+    <section class="drive-box">
+      <h2>🔐 Transparence sur l'accès Google Drive</h2>
+      <p style="margin:0; font-size:14.5px; color:#cbd5e1;">
+        Lorsque vous choisissez de connecter votre compte Google, <strong>Pointage Prud'hommes</strong> demande uniquement l'autorisation minimale <code>https://www.googleapis.com/auth/drive.file</code> (ainsi que <code>openid</code>, <code>email</code> et <code>profile</code> pour afficher votre compte connecté).
+      </p>
+      <ul>
+        <li>L'application crée et accède <strong>exclusivement</strong> à son propre dossier <code>Pointage_Prudhommes/</code> (<code>profil_utilisateur.json</code>, <code>pointage.csv</code> et <code>preuves_photos/</code>).</li>
+        <li>Elle ne peut <strong>jamais lire, modifier ni supprimer</strong> vos autres fichiers Google Drive.</li>
+        <li>Si vous changez de téléphone, elle détecte automatiquement votre profil existant dans votre Drive et restaure vos données sans jamais écraser votre historique.</li>
+        <li>Vous pouvez révoquer l'accès à tout moment depuis les paramètres de votre compte Google.</li>
+      </ul>
+    </section>
+
+    <footer>
+      <div>© 2026 Pointage Prud'hommes — Projet open-source Local-First.</div>
+      <div>
+        <a href="./privacy.html">Politique de confidentialité</a> ·
+        <a href="./terms.html">Conditions d'utilisation</a>
+      </div>
+    </footer>
+  </div>
+</body>
+</html>
