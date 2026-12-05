@@ -53,19 +53,27 @@ import {
   buildReminderSchedule,
   checkReminderPermission,
   envoyerNotificationTest,
+  evaluerAlerteOubliEnDirect,
   reprogrammerRappelsPointage,
   requestReminderPermission
 } from './modules/reminders.js';
 import {
+  authenticateBiometric,
+  base64ToBlob,
   capturerPhotoNative,
   extraireDateExifBlob,
   extraireDateNomFichier,
+  isBiometricAvailable,
   isNativePlatform,
   isOnlineNow,
   obtenirPositionGPS,
   onNetworkReconnect,
   partagerOuTelechargerBlob
 } from './modules/native.js';
+import {
+  extrairePointsGps,
+  genererCarteBilanGps
+} from './modules/geo_map.js';
 import {
   isDriveConfigured,
   recupererPhotoDepuisDriveSiAbsente,
@@ -107,6 +115,212 @@ let activeModalObjectUrls = [];
 let pinFailedAttempts = 0;
 let pinLockedUntilMs = 0;
 let discreetModeActive = false;
+let biometricAvailable = false;
+let profileUnlockedUntilMs = 0;
+let profileFailedAttempts = 0;
+let profileLockedUntilMs = 0;
+let currentDayMapResult = null;
+const PROFILE_UNLOCK_DURATION_MS = 10 * 60 * 1000;
+
+function hasProfileSecret() {
+  return Boolean(
+    (currentSettings?.profilePwdHash && currentSettings?.profilePwdSalt) ||
+    (currentSettings?.pinHash && currentSettings?.pinSalt)
+  );
+}
+
+function isProfileUnlockedNow() {
+  if (!hasProfileSecret()) return true;
+  return Date.now() < profileUnlockedUntilMs;
+}
+
+async function verifyProfileSecret(candidate) {
+  const val = String(candidate || '').trim();
+  if (!val) return false;
+  if (currentSettings?.profilePwdHash && currentSettings?.profilePwdSalt) {
+    return verifierPinLocal(val, currentSettings.profilePwdHash, currentSettings.profilePwdSalt);
+  }
+  if (currentSettings?.pinHash && currentSettings?.pinSalt) {
+    return verifierPinLocal(val, currentSettings.pinHash, currentSettings.pinSalt);
+  }
+  return false;
+}
+
+function unlockProfileSession(showBannerToast = true) {
+  profileUnlockedUntilMs = Date.now() + PROFILE_UNLOCK_DURATION_MS;
+  profileFailedAttempts = 0;
+  profileLockedUntilMs = 0;
+  $('profileUnlockModal')?.classList.add('hidden');
+  if ($('profileUnlockInput')) $('profileUnlockInput').value = '';
+  $('profileUnlockError')?.classList.add('hidden');
+  applyProfileLockUI();
+  if (showBannerToast) {
+    showToast('🔓 Profil déverrouillé pour 10 minutes.', 'success', 3000);
+  }
+}
+
+function lockProfileSession(notify = false) {
+  profileUnlockedUntilMs = 0;
+  applyProfileLockUI();
+  if (notify) {
+    showToast('🔒 Profil reverrouillé en lecture seule.', 'info', 2500);
+  }
+}
+
+function applyProfileLockUI() {
+  const tabEl = $('tab-profil');
+  if (!tabEl) return;
+  const hasSecret = hasProfileSecret();
+  const unlocked = isProfileUnlockedNow();
+  const locked = hasSecret && !unlocked;
+  const canBio = biometricAvailable && currentSettings?.biometricEnabled !== false;
+
+  tabEl.classList.toggle('profil-locked', locked);
+  tabEl.querySelectorAll('input, select, textarea').forEach((el) => {
+    if (el.dataset.alwaysEnabled === '1') {
+      el.disabled = false;
+      return;
+    }
+    el.disabled = locked;
+  });
+
+  const banner = $('profilLockBanner');
+  const titleEl = $('profilLockTitle');
+  const subEl = $('profilLockSub');
+  const btnUnlock = $('btnUnlockProfil');
+  const btnUnlockBio = $('btnUnlockProfilBio');
+  const btnLock = $('btnLockProfil');
+  const btnSaveProf = $('btnSaveProfil');
+
+  if (banner) {
+    banner.classList.toggle('unlocked', hasSecret && unlocked);
+    banner.classList.toggle('advisory', !hasSecret);
+  }
+
+  if (!hasSecret) {
+    if (titleEl) titleEl.textContent = '🛡️ Protection du Profil recommandée';
+    if (subEl) subEl.textContent = 'Définissez un mot de passe Profil (section 4 ci-dessous) pour verrouiller vos infos personnelles.';
+    btnUnlock?.classList.add('hidden');
+    btnUnlockBio?.classList.add('hidden');
+    btnLock?.classList.add('hidden');
+    if (btnSaveProf) btnSaveProf.textContent = '💾 Enregistrer Profil & Contrat (+ Sync Drive)';
+  } else if (locked) {
+    if (titleEl) titleEl.textContent = '🔒 Profil verrouillé (lecture seule)';
+    if (subEl) {
+      subEl.textContent = currentSettings?.profilePwdHash
+        ? 'Zone sensible protégée par votre mot de passe Profil.'
+        : 'Zone sensible protégée par votre code PIN local.';
+    }
+    btnUnlock?.classList.remove('hidden');
+    btnUnlockBio?.classList.toggle('hidden', !canBio);
+    btnLock?.classList.add('hidden');
+    if (btnSaveProf) btnSaveProf.textContent = '🔓 Déverrouiller pour enregistrer le Profil';
+  } else {
+    const remSec = Math.max(0, Math.ceil((profileUnlockedUntilMs - Date.now()) / 1000));
+    const mm = String(Math.floor(remSec / 60)).padStart(2, '0');
+    const ss = String(remSec % 60).padStart(2, '0');
+    if (titleEl) titleEl.textContent = `🔓 Édition déverrouillée (${mm}:${ss})`;
+    if (subEl) subEl.textContent = 'Vous pouvez modifier vos informations puis cliquer sur Enregistrer.';
+    btnUnlock?.classList.add('hidden');
+    btnUnlockBio?.classList.add('hidden');
+    btnLock?.classList.remove('hidden');
+    if (btnSaveProf) btnSaveProf.textContent = '💾 Enregistrer Profil & Contrat (+ Sync Drive)';
+  }
+}
+
+function openProfileUnlockModal() {
+  const modal = $('profileUnlockModal');
+  if (!modal) return;
+  const promptEl = $('profileUnlockPrompt');
+  if (promptEl) {
+    promptEl.textContent = currentSettings?.profilePwdHash
+      ? 'Zone sensible protégée (10 min). Saisissez votre mot de passe Profil ou utilisez votre empreinte.'
+      : 'Zone sensible protégée (10 min). Saisissez votre code PIN local ou utilisez votre empreinte.';
+  }
+  const canBio = biometricAvailable && currentSettings?.biometricEnabled !== false;
+  $('btnModalProfileBio')?.classList.toggle('hidden', !canBio);
+  $('profileUnlockError')?.classList.add('hidden');
+  if ($('profileUnlockInput')) $('profileUnlockInput').value = '';
+  modal.classList.remove('hidden');
+  setTimeout(() => $('profileUnlockInput')?.focus(), 50);
+}
+
+async function openDayMapPreviewModal(dateStr) {
+  const modal = $('dayMapModal');
+  if (!modal || !dateStr) return;
+
+  const dayEvents = currentEvents.filter((e) => e.date === dateStr);
+  const pointsGps = extrairePointsGps(dayEvents, currentSettings);
+  if (pointsGps.length === 0) {
+    showToast(`📍 Aucun relevé GPS enregistré pour le ${dateStr}.`, 'info', 3500);
+    return;
+  }
+
+  currentDayMapResult = null;
+  $('dayMapModalTitle').textContent = `🗺️ Carte GPS — ${formaterDateFr(dateStr)}`;
+  $('dayMapModalSub').textContent = `${pointsGps.length} relevé(s) GPS • Génération OpenStreetMap...`;
+  $('dayMapLoadingBox').classList.remove('hidden');
+  $('dayMapLoadingBox').textContent = '⏳ Génération de la carte GPS haute précision…';
+  $('dayMapPreviewWrap').classList.add('hidden');
+  $('btnShareDayMapPng').classList.add('hidden');
+  modal.classList.remove('hidden');
+
+  try {
+    const synthese = calculerSyntheseJournee(dayEvents);
+    const online = await isOnlineNow();
+    const res = await genererCarteBilanGps(pointsGps, {
+      dateCible: dateStr,
+      synthese,
+      settings: currentSettings,
+      offline: !online
+    });
+    if (!res?.dataUrl) {
+      $('dayMapLoadingBox').textContent = '⚠️ Impossible de générer la carte GPS pour cette journée.';
+      return;
+    }
+    currentDayMapResult = res;
+    $('dayMapPreviewImg').src = res.dataUrl;
+    $('dayMapModalSub').textContent = `${res.surSiteCount}/${res.pointsCount} sur site • ${res.onlineTiles ? 'Fond OpenStreetMap' : 'Plan métrique hors-ligne'}`;
+    $('dayMapShaText').textContent = `🔐 SHA-256 PNG : ${res.pngSha256}`;
+    $('dayMapLoadingBox').classList.add('hidden');
+    $('dayMapPreviewWrap').classList.remove('hidden');
+    $('btnShareDayMapPng').classList.remove('hidden');
+  } catch (err) {
+    $('dayMapLoadingBox').textContent = `❌ Erreur carte GPS : ${err.message || err}`;
+  }
+}
+
+function renderSmartReminderBanner(openConfirmSortieModalFn = null) {
+  const box = $('smartReminderAlertBox');
+  if (!box || !currentSettings) return;
+  const alerte = evaluerAlerteOubliEnDirect(currentEvents, currentSettings);
+  if (!alerte) {
+    box.classList.add('hidden');
+    box.classList.remove('smart-alert-danger');
+    return;
+  }
+  box.classList.remove('hidden');
+  box.classList.toggle('smart-alert-danger', alerte.level === 'danger');
+  box.innerHTML = `
+    <div class="card-header">
+      <h3>${escapeHtml(alerte.title)}</h3>
+      <span class="badge ${alerte.level === 'danger' ? 'badge-err' : 'badge-warn'}">Rappel intelligent</span>
+    </div>
+    <p class="small mt-4">${escapeHtml(alerte.message)}</p>
+    <button type="button" id="btnSmartReminderAction" class="btn ${alerte.level === 'danger' ? 'btn-danger' : 'btn-amber-grad'} btn-block mt-8">
+      ${escapeHtml(alerte.actionLabel)}
+    </button>
+  `;
+  $('btnSmartReminderAction')?.addEventListener('click', () => {
+    if (alerte.actionValue === ACTIONS.SORTIE && typeof openConfirmSortieModalFn === 'function') {
+      openConfirmSortieModalFn();
+    } else if (alerte.actionValue === ACTIONS.SORTIE) {
+      $('btnPrimaryAction')?.click();
+    } else {
+      enregistrerPointage(alerte.actionValue);
+    }
+  });
+}
 
 function escapeHtml(str) {
   return String(str ?? '').replace(/[&<>"']/g, (ch) => (
@@ -687,6 +901,9 @@ function renderPointerTab() {
   }
 
   // Anomalies proactives
+  // Alerte intelligente d'oubli en direct (retour pause / 6h sans pause / sortie soir)
+  renderSmartReminderBanner();
+
   const anomalies = detecterAnomalies(currentEvents, currentSettings.joursReposHebdo);
   const anoBox = $('anomaliesBox');
   if (anomalies.length === 0) {
@@ -1162,6 +1379,45 @@ async function renderSyncTab() {
   $('driveUrlInput').value = currentSettings.driveScriptUrl || '';
   $('driveTokenInput').value = currentSettings.driveSecretToken || '';
   $('btnDisablePin').classList.toggle('hidden', !currentSettings.pinHash);
+  $('btnDisableProfilePwd')?.classList.toggle('hidden', !currentSettings.profilePwdHash);
+  if ($('cfgBiometricEnabled')) {
+    $('cfgBiometricEnabled').checked = currentSettings.biometricEnabled !== false;
+    $('cfgBiometricEnabled').disabled = !biometricAvailable;
+  }
+  if ($('biometricStatusText')) {
+    $('biometricStatusText').textContent = biometricAvailable
+      ? '✅ Capteur biométrique Android prêt (empreinte / visage utilisable pour l’app et le Profil).'
+      : 'ℹ️ Biométrie disponible uniquement sur téléphone Android avec empreinte/visage configuré.';
+  }
+  if ($('profilePwdStatusText')) {
+    $('profilePwdStatusText').textContent = currentSettings.profilePwdHash
+      ? '✅ Mot de passe dédié actif : le Profil est verrouillé en lecture seule par défaut.'
+      : (currentSettings.pinHash
+        ? '🔐 Protection active via votre code PIN local (vous pouvez définir un mot de passe Profil distinct ici).'
+        : 'Protège la modification de vos informations personnelles, contrat et coordonnées GPS.');
+  }
+  applyProfileLockUI();
+
+  // Menus accordéons exclusifs du Profil (un seul menu déroulé à la fois)
+  const profilMenus = [...document.querySelectorAll('#tab-profil details.profil-menu-item')];
+  profilMenus.forEach((det) => {
+    det.addEventListener('toggle', () => {
+      if (!det.open) return;
+      profilMenus.forEach((other) => {
+        if (other !== det && other.open) other.open = false;
+      });
+      setTimeout(() => {
+        try {
+          det.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        } catch {}
+      }, 60);
+    });
+  });
+
+  // Boutons "Enregistrer" intégrés dans chaque menu du Profil
+  document.querySelectorAll('.btn-save-profil-inline').forEach((btn) => {
+    btn.addEventListener('click', () => $('btnSaveProfil')?.click());
+  });
 
   // Profil Utilisateur, Société & Contrat
   $('profNom').value = currentSettings.salarieNom || '';
@@ -1214,6 +1470,46 @@ async function renderSyncTab() {
   }
   if ($('profilHeroContract')) {
     $('profilHeroContract').textContent = `${currentSettings.typeContrat || 'CDI'} • ${hCtr}h • ${Number(currentSettings.joursTravailContrat || 5)}j/sem`;
+  }
+
+  // Résumés dynamiques sur chaque menu déroulant du Profil
+  if ($('menuSubIdentite')) {
+    const parts = [nomAffiche, currentSettings.salarieTelephone || currentSettings.salarieEmail || currentSettings.salariePoste].filter(Boolean);
+    $('menuSubIdentite').textContent = parts.join(' • ') || 'Nom, adresse, téléphone, e-mail, poste';
+  }
+  if ($('menuSubSociete')) {
+    const parts = [currentSettings.entrepriseNom, currentSettings.entrepriseSiret || currentSettings.tribunalCph].filter(Boolean);
+    $('menuSubSociete').textContent = parts.join(' • ') || 'Raison sociale, adresse, SIRET, Prud’hommes';
+  }
+  if ($('menuSubContrat')) {
+    $('menuSubContrat').textContent = `${currentSettings.typeContrat || 'CDI'} • ${hCtr}h/sem • ${Number(currentSettings.joursTravailContrat || 5)}j • Pause ${Number(currentSettings.pauseContratMin ?? 60)} min`;
+  }
+  if ($('menuSubGps')) {
+    const radM = Number(currentSettings.gpsRayon) || 200;
+    const latS = Number(currentSettings.gpsLat || 48.9065).toFixed(4);
+    const lonS = Number(currentSettings.gpsLon || 2.4864).toFixed(4);
+    $('menuSubGps').textContent = `${latS}, ${lonS} • Rayon ${radM} m`;
+  }
+  if ($('menuSubRappels')) {
+    $('menuSubRappels').textContent = currentSettings.rappelsActifs !== false
+      ? `Actifs • ${currentSettings.rappelEntreeHeure || '09:05'} / ${currentSettings.rappelPauseHeure || '13:00'} / ${currentSettings.rappelSortieHeure || '19:50'}`
+      : 'Rappels désactivés';
+  }
+  if ($('menuSubSecurite')) {
+    const secParts = [];
+    if (currentSettings.profilePwdHash) secParts.push('Mdp Profil');
+    if (currentSettings.pinHash) secParts.push('PIN');
+    if (biometricAvailable && currentSettings.biometricEnabled !== false) secParts.push('Empreinte');
+    $('menuSubSecurite').textContent = secParts.length ? secParts.join(' • ') : 'Aucune protection active (recommandé)';
+  }
+  if ($('menuSubDrive')) {
+    if (currentSettings.driveMode === 'oauth' && isDriveConfigured(currentSettings)) {
+      $('menuSubDrive').textContent = `Connecté • ${currentSettings.googleUserEmail || 'Google Drive'}`;
+    } else if (currentSettings.driveScriptUrl && currentSettings.driveSecretToken) {
+      $('menuSubDrive').textContent = 'Connecté • Pont Apps Script actif';
+    } else {
+      $('menuSubDrive').textContent = 'Mode local — cliquez pour connecter Google Drive';
+    }
   }
 
   // Bandeau état Google Drive (Direct OAuth2 vs Pont Apps Script vs Local)
@@ -1307,6 +1603,11 @@ function switchTab(tabName) {
     p.classList.toggle('active', p.id === `tab-${tabName}`);
   });
   $('btnTopProfil')?.classList.toggle('active', tabName === 'profil');
+  if (tabName === 'profil') {
+    document.querySelectorAll('#tab-profil details.profil-menu-item').forEach((d) => {
+      d.open = false;
+    });
+  }
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
@@ -1474,6 +1775,27 @@ function bindEvents() {
   });
   $('btnSubmitReg').addEventListener('click', soumettreRegularisation);
 
+  // Menus accordéons exclusifs du Profil (un seul menu déroulé à la fois)
+  const profilMenus = [...document.querySelectorAll('#tab-profil details.profil-menu-item')];
+  profilMenus.forEach((det) => {
+    det.addEventListener('toggle', () => {
+      if (!det.open) return;
+      profilMenus.forEach((other) => {
+        if (other !== det && other.open) other.open = false;
+      });
+      setTimeout(() => {
+        try {
+          det.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        } catch {}
+      }, 60);
+    });
+  });
+
+  // Boutons "Enregistrer" intégrés dans chaque menu du Profil
+  document.querySelectorAll('.btn-save-profil-inline').forEach((btn) => {
+    btn.addEventListener('click', () => $('btnSaveProfil')?.click());
+  });
+
   // Profil Utilisateur, Société & Contrat
   $('profHeuresPreset').addEventListener('change', (e) => {
     if (e.target.value !== 'custom') {
@@ -1485,6 +1807,10 @@ function bindEvents() {
     $('profHeuresPreset').value = ['35', '39', '30', '24'].includes(v) ? v : 'custom';
   });
   $('btnSetCurrentSiteGps').addEventListener('click', async () => {
+    if (!isProfileUnlockedNow()) {
+      openProfileUnlockModal();
+      return;
+    }
     showToast('⏳ Lecture de votre position GPS actuelle...', 'info', 6000);
     const gps = await obtenirPositionGPS(10000);
     if (!gps) {
@@ -1496,6 +1822,10 @@ function bindEvents() {
     showToast(`📍 Position captée (${gps.lat.toFixed(5)}, ${gps.lon.toFixed(5)}). Cliquez sur Enregistrer Profil.`, 'success', 4500);
   });
   $('btnSaveProfil').addEventListener('click', async () => {
+    if (!isProfileUnlockedNow()) {
+      openProfileUnlockModal();
+      return;
+    }
     const patch = {
       salarieNom: $('profNom').value.trim() || SALARIE_NOM,
       salarieAdresse: $('profAdresse').value.trim(),
@@ -1509,6 +1839,8 @@ function bindEvents() {
       tribunalCph: $('profCph').value.trim() || "Conseil de Prud'hommes de Bobigny",
       gpsLat: Number($('profGpsLat').value) || currentSettings.gpsLat,
       gpsLon: Number($('profGpsLon').value) || currentSettings.gpsLon,
+      gpsRayon: Math.max(50, Math.min(1000, Number($('cfgGpsRayon')?.value) || currentSettings.gpsRayon || 200)),
+      alerteHorsZone: $('cfgAlerteHorsZone') ? $('cfgAlerteHorsZone').checked : currentSettings.alerteHorsZone,
       typeContrat: $('profTypeContrat').value || 'CDI',
       heuresContratHebdo: Math.max(1, Math.min(48, Number($('profHeuresContrat').value) || 35)),
       joursTravailContrat: Math.max(1, Math.min(7, Number($('profJoursContrat').value) || 5)),
@@ -1532,6 +1864,10 @@ function bindEvents() {
 
   // Réglages Rappels & Géofencing 200 m
   $('btnSaveComfortCfg').addEventListener('click', async () => {
+    if (!isProfileUnlockedNow()) {
+      openProfileUnlockModal();
+      return;
+    }
     const rappelsActifs = $('cfgRappelsActifs').checked;
     const rappelEntreeHeure = $('cfgRappelEntree').value || '09:05';
     const rappelPauseHeure = $('cfgRappelPause').value || '13:00';
@@ -1656,6 +1992,17 @@ function bindEvents() {
     renderAgendaTab();
   });
   $('btnCloseDayModal').addEventListener('click', () => $('dayModal').classList.add('hidden'));
+  $('btnModalDayMap')?.addEventListener('click', () => {
+    if (!modalSelectedDate) return;
+    openDayMapPreviewModal(modalSelectedDate);
+  });
+  $('btnCloseDayMapModal')?.addEventListener('click', () => $('dayMapModal')?.classList.add('hidden'));
+  $('btnShareDayMapPng')?.addEventListener('click', async () => {
+    if (!currentDayMapResult?.dataUrl) return;
+    const b64 = currentDayMapResult.dataUrl.split(',')[1] || '';
+    const blob = base64ToBlob(b64, 'image/png');
+    await partagerOuTelechargerBlob(blob, currentDayMapResult.filename, 'image/png');
+  });
   $('btnModalDayPdf').addEventListener('click', async () => {
     if (!modalSelectedDate) return;
     showToast('Génération du PDF du jour...', 'info');
@@ -1900,6 +2247,101 @@ function bindEvents() {
   // Double-tap sur l'icône bouclier = Mode Discret (masque l'intitulé Prud'hommes sur le lieu de travail)
   document.querySelector('.logo-shield')?.addEventListener('dblclick', toggleDiscreetMode);
 
+  // Verrouillage / Déverrouillage du Profil sensible (Mot de passe / PIN / Empreinte)
+  const triggerBiometricProfileUnlock = async () => {
+    const res = await authenticateBiometric({
+      title: 'Déverrouiller le Profil',
+      subtitle: 'Zone sensible protégée',
+      description: 'Confirmez votre empreinte pour modifier vos informations personnelles.',
+      negativeButtonText: 'Saisir le mot de passe'
+    });
+    if (res.authenticated) {
+      unlockProfileSession(true);
+    } else if (!res.cancelled && res.error) {
+      showToast(`👆 Biométrie : ${res.error}`, 'error', 3500);
+    }
+  };
+
+  $('btnUnlockProfil')?.addEventListener('click', openProfileUnlockModal);
+  $('btnUnlockProfilBio')?.addEventListener('click', triggerBiometricProfileUnlock);
+  $('btnModalProfileBio')?.addEventListener('click', triggerBiometricProfileUnlock);
+  $('btnLockProfil')?.addEventListener('click', () => lockProfileSession(true));
+  $('btnCancelProfileUnlock')?.addEventListener('click', () => $('profileUnlockModal')?.classList.add('hidden'));
+
+  const tryUnlockProfile = async () => {
+    const now = Date.now();
+    if (now < profileLockedUntilMs) {
+      const waitSec = Math.ceil((profileLockedUntilMs - now) / 1000);
+      $('profileUnlockError').textContent = `⏳ Trop d'essais. Réessayez dans ${waitSec} s.`;
+      $('profileUnlockError').classList.remove('hidden');
+      return;
+    }
+    const val = $('profileUnlockInput')?.value || '';
+    const ok = await verifyProfileSecret(val);
+    if (ok) {
+      unlockProfileSession(true);
+    } else {
+      profileFailedAttempts++;
+      if (profileFailedAttempts >= 5) {
+        profileLockedUntilMs = Date.now() + 60000;
+        profileFailedAttempts = 0;
+        $('profileUnlockError').textContent = '🔒 5 échecs : verrouillé 60 secondes.';
+      } else {
+        $('profileUnlockError').textContent = `❌ Mot de passe incorrect (${5 - profileFailedAttempts} essai(s) restant(s)).`;
+      }
+      $('profileUnlockError').classList.remove('hidden');
+    }
+  };
+  $('btnConfirmProfileUnlock')?.addEventListener('click', tryUnlockProfile);
+  $('profileUnlockInput')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') tryUnlockProfile(); });
+
+  // Toggle biométrie
+  $('cfgBiometricEnabled')?.addEventListener('change', async (e) => {
+    await saveSettings({ biometricEnabled: Boolean(e.target.checked) });
+    currentSettings = await getSettings();
+    applyProfileLockUI();
+    showToast(e.target.checked ? '👆 Déverrouillage par empreinte activé.' : 'Déverrouillage par empreinte désactivé.', 'info', 2500);
+  });
+
+  // Mot de passe dédié du Profil (PBKDF2-SHA256 local)
+  $('btnSaveProfilePwd')?.addEventListener('click', async () => {
+    const pwd = $('newProfilePwdInput').value.trim();
+    if (pwd.length < 4) {
+      showToast('Le mot de passe Profil doit contenir au moins 4 caractères.', 'error');
+      return;
+    }
+    if (hasProfileSecret() && !isProfileUnlockedNow()) {
+      const ancien = window.prompt('Saisissez votre mot de passe Profil (ou PIN) actuel pour confirmer :');
+      if (ancien === null) return;
+      const validOld = await verifyProfileSecret(ancien);
+      if (!validOld) {
+        showToast('❌ Mot de passe actuel incorrect. Modification refusée.', 'error');
+        return;
+      }
+    }
+    const { hash, salt } = await hasherPinLocal(pwd);
+    await saveSettings({ profilePwdHash: hash, profilePwdSalt: salt });
+    $('newProfilePwdInput').value = '';
+    profileUnlockedUntilMs = Date.now() + PROFILE_UNLOCK_DURATION_MS;
+    await refreshAll();
+    showToast('🔐 Mot de passe dédié du Profil enregistré !', 'success', 4000);
+  });
+
+  $('btnDisableProfilePwd')?.addEventListener('click', async () => {
+    if (currentSettings?.profilePwdHash && currentSettings?.profilePwdSalt) {
+      const ancien = window.prompt('Saisissez votre mot de passe Profil actuel pour le supprimer :');
+      if (ancien === null) return;
+      const validOld = await verifierPinLocal(ancien, currentSettings.profilePwdHash, currentSettings.profilePwdSalt);
+      if (!validOld) {
+        showToast('❌ Mot de passe Profil incorrect. Protection maintenue.', 'error');
+        return;
+      }
+    }
+    await saveSettings({ profilePwdHash: '', profilePwdSalt: '' });
+    await refreshAll();
+    showToast('Mot de passe dédié du Profil supprimé.', 'info', 3000);
+  });
+
   // Code PIN local durci (exige l'ancien PIN avant modification/suppression)
   $('btnSavePin').addEventListener('click', async () => {
     const pin = $('newPinInput').value.trim();
@@ -1938,12 +2380,20 @@ function bindEvents() {
     showToast('Code PIN local désactivé.', 'info');
   });
 
-  // Verrouillage automatique au passage en arrière-plan (si PIN actif)
+  // Verrouillage automatique au passage en arrière-plan (si PIN ou mot de passe Profil actif)
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden && currentSettings?.pinHash && currentSettings?.pinSalt) {
-      $('pinUnlockInput').value = '';
-      $('pinUnlockError').classList.add('hidden');
-      $('pinOverlay').classList.remove('hidden');
+    if (document.hidden) {
+      if (hasProfileSecret()) {
+        profileUnlockedUntilMs = 0;
+        applyProfileLockUI();
+      }
+      if (currentSettings?.pinHash && currentSettings?.pinSalt) {
+        const canBio = biometricAvailable && currentSettings.biometricEnabled !== false;
+        $('btnPinBiometric')?.classList.toggle('hidden', !canBio);
+        $('pinUnlockInput').value = '';
+        $('pinUnlockError').classList.add('hidden');
+        $('pinOverlay').classList.remove('hidden');
+      }
     }
   });
 
@@ -2354,10 +2804,23 @@ function bindOnboardingEvents() {
 async function init() {
   bindEvents();
   currentSettings = await getSettings();
+  biometricAvailable = await isBiometricAvailable();
 
-  // Horloge temps réel Europe/Paris
+  // Horloge temps réel Europe/Paris + compte à rebours déverrouillage Profil + alerte oubli
+  let lastSmartCheckMin = -1;
   const tickClock = () => {
     $('liveClock').textContent = `${nowParisISO().slice(11)} • Europe/Paris`;
+    if (profileUnlockedUntilMs > 0) {
+      if (Date.now() >= profileUnlockedUntilMs) {
+        profileUnlockedUntilMs = 0;
+      }
+      applyProfileLockUI();
+    }
+    const curMin = Math.floor(Date.now() / 60000);
+    if (curMin !== lastSmartCheckMin && currentEvents.length > 0) {
+      lastSmartCheckMin = curMin;
+      renderSmartReminderBanner();
+    }
   };
   tickClock();
   setInterval(tickClock, 1000);
@@ -2400,6 +2863,34 @@ async function init() {
 
   // Gestionnaire de déverrouillage PIN (anti-bruteforce progressif + fonctionne après re-verrouillage arrière-plan)
   let initialBootDone = false;
+  const completePinUnlock = async () => {
+    pinFailedAttempts = 0;
+    pinLockedUntilMs = 0;
+    $('pinUnlockInput').value = '';
+    $('pinOverlay').classList.add('hidden');
+    $('pinUnlockError').classList.add('hidden');
+    if (!initialBootDone) {
+      initialBootDone = true;
+      await refreshAll();
+      await maybeLaunchFirstRunOnboarding();
+      autoPullFromDrive();
+      checkGpsLive(true);
+    }
+  };
+
+  const tryBiometricAppUnlock = async () => {
+    if (!biometricAvailable || currentSettings?.biometricEnabled === false) return;
+    const res = await authenticateBiometric({
+      title: 'Déverrouiller Pointage',
+      subtitle: 'Accès sécurisé SHA-256',
+      description: 'Posez votre doigt pour accéder à votre registre.',
+      negativeButtonText: 'Utiliser le PIN'
+    });
+    if (res.authenticated) {
+      await completePinUnlock();
+    }
+  };
+
   const tryUnlock = async () => {
     const now = Date.now();
     if (now < pinLockedUntilMs) {
@@ -2414,18 +2905,7 @@ async function init() {
     }
     const ok = await verifierPinLocal($('pinUnlockInput').value, currentSettings.pinHash, currentSettings.pinSalt);
     if (ok) {
-      pinFailedAttempts = 0;
-      pinLockedUntilMs = 0;
-      $('pinUnlockInput').value = '';
-      $('pinOverlay').classList.add('hidden');
-      $('pinUnlockError').classList.add('hidden');
-      if (!initialBootDone) {
-        initialBootDone = true;
-        await refreshAll();
-        await maybeLaunchFirstRunOnboarding();
-        autoPullFromDrive();
-        checkGpsLive(true);
-      }
+      await completePinUnlock();
     } else {
       pinFailedAttempts++;
       if (pinFailedAttempts >= 5) {
@@ -2441,11 +2921,17 @@ async function init() {
     }
   };
   $('btnPinUnlock').addEventListener('click', tryUnlock);
+  $('btnPinBiometric')?.addEventListener('click', tryBiometricAppUnlock);
   $('pinUnlockInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') tryUnlock(); });
 
-  // Vérification PIN local si activé au démarrage
+  // Vérification PIN local si activé au démarrage (+ déclenchement biométrique auto si dispo)
   if (currentSettings.pinHash && currentSettings.pinSalt) {
+    const canBio = biometricAvailable && currentSettings.biometricEnabled !== false;
+    $('btnPinBiometric')?.classList.toggle('hidden', !canBio);
     $('pinOverlay').classList.remove('hidden');
+    if (canBio) {
+      setTimeout(tryBiometricAppUnlock, 250);
+    }
   } else {
     initialBootDone = true;
     await refreshAll();

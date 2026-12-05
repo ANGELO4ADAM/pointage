@@ -20,7 +20,15 @@ import {
 } from '../src/modules/audit.js';
 import { auditerEtChiffrerCreances } from '../src/modules/chiffrage.js';
 import { DEFAULT_SETTINGS, extractPublicProfileFromSettings } from '../src/modules/constants.js';
-import { buildReminderSchedule, parisDateTimeToEpochMs } from '../src/modules/reminders.js';
+import { buildReminderSchedule, evaluerAlerteOubliEnDirect, parisDateTimeToEpochMs } from '../src/modules/reminders.js';
+import {
+  calculerSourceHashGps,
+  choisirZoomEtCentre,
+  extraireCoordonneesGps,
+  extrairePointsGps,
+  selectionner3GpsCibles,
+  selectionnerEtapesTimeline
+} from '../src/modules/geo_map.js';
 
 const csvPath = path.resolve(process.cwd(), '..', 'pointage.csv');
 const certPath = path.resolve(process.cwd(), '..', 'certificat_scellement.json');
@@ -114,16 +122,58 @@ const pubProfile = extractPublicProfileFromSettings({
   salarieAdresse: '12 Rue Test',
   pinHash: 'SECRET_PIN_HASH',
   pinSalt: 'SECRET_SALT',
+  profilePwdHash: 'SECRET_PROF_HASH',
+  profilePwdSalt: 'SECRET_PROF_SALT',
+  biometricEnabled: true,
   driveSecretToken: 'SECRET_DRIVE_TOKEN',
   driveScriptUrl: 'https://script.google.com/secret'
 });
 assert.equal(pubProfile.salarieAdresse, '12 Rue Test');
 assert.equal(pubProfile.pinHash, undefined, 'pinHash ne doit JAMAIS être exporté dans profil_utilisateur.json');
 assert.equal(pubProfile.pinSalt, undefined, 'pinSalt ne doit JAMAIS être exporté dans profil_utilisateur.json');
+assert.equal(pubProfile.profilePwdHash, undefined, 'profilePwdHash ne doit JAMAIS être exporté');
+assert.equal(pubProfile.profilePwdSalt, undefined, 'profilePwdSalt ne doit JAMAIS être exporté');
+assert.equal(pubProfile.biometricEnabled, undefined, 'biometricEnabled ne doit JAMAIS être exporté');
 assert.equal(pubProfile.driveSecretToken, undefined, 'driveSecretToken ne doit JAMAIS être exporté');
 assert.equal(pubProfile.driveScriptUrl, undefined, 'driveScriptUrl ne doit JAMAIS être exporté');
 
-console.log('✅ Compatibilité 100 % validée avec /home/sid/POINTAGE/pointage.csv + v1.4 (Profil & Contrat) !');
+// Vérifier les alertes intelligentes d'oubli Pause / Sortie (Pack 2 — v2.3.0)
+const dTest = '2026-12-04';
+const evPauseEnCours = [
+  { id: '1', date: dTest, dateHeure: `${dTest} 09:00:00`, action: '🟢 Entrée (Matin)', detail: '' },
+  { id: '2', date: dTest, dateHeure: `${dTest} 13:00:00`, action: '🍔 Pause Midi (Départ)', detail: '' }
+];
+const alertePauseOubli = evaluerAlerteOubliEnDirect(evPauseEnCours, DEFAULT_SETTINGS, parisDateTimeToEpochMs(dTest, '14:25'));
+assert.equal(alertePauseOubli?.kind, 'pause_retour_oubli', 'Doit alerter si pause > 60+15 min sans retour');
+
+const evSansPause6h = [
+  { id: '1', date: dTest, dateHeure: `${dTest} 08:30:00`, action: '🟢 Entrée (Matin)', detail: '' }
+];
+const alerte6h = evaluerAlerteOubliEnDirect(evSansPause6h, DEFAULT_SETTINGS, parisDateTimeToEpochMs(dTest, '14:40'));
+assert.equal(alerte6h?.kind, 'pause_oubli_6h', 'Doit alerter après 6h continues sans pause');
+
+const alerteSortie = evaluerAlerteOubliEnDirect(evSansPause6h, DEFAULT_SETTINGS, parisDateTimeToEpochMs(dTest, '19:55'));
+assert.equal(alerteSortie?.kind, 'sortie_oubli', 'Doit alerter si la sortie soir est dépassée');
+
+const schedPause = buildReminderSchedule(evPauseEnCours, DEFAULT_SETTINGS, parisDateTimeToEpochMs(dTest, '13:05'));
+assert.ok(schedPause.some((r) => r.kind === 'pause_retour_oubli'), 'Doit programmer un rappel de retour de pause oublié');
+assert.ok(schedPause.some((r) => r.kind === 'sortie_relance_urgente'), 'Doit programmer une relance urgente de sortie soir');
+
+// Vérifier le moteur d'Annexe Géographique & Carte-Bilan GPS (v2.2)
+const parsedCoord = extraireCoordonneesGps('Sur site (Lat: 48.90655, Lon: 2.48642) - 6m');
+assert.ok(parsedCoord && Math.abs(parsedCoord.lat - 48.90655) < 1e-6 && Math.abs(parsedCoord.lon - 2.48642) < 1e-6);
+const allGpsPoints = extrairePointsGps(events, DEFAULT_SETTINGS);
+assert.ok(allGpsPoints.length > 0, 'Doit extraire les relevés GPS de pointage.csv');
+const cibles3 = selectionner3GpsCibles(allGpsPoints);
+assert.ok(cibles3.length >= 1 && cibles3.length <= 3, 'Doit sélectionner jusqu’à 3 points GPS clés');
+const timelineGps = selectionnerEtapesTimeline(allGpsPoints, 12);
+assert.ok(timelineGps.etapes.length <= 12 && timelineGps.etapes.length > 0);
+const zoomCfg = choisirZoomEtCentre(allGpsPoints, 810, 700, DEFAULT_SETTINGS);
+assert.ok(zoomCfg.zoom >= 12 && zoomCfg.zoom <= 17);
+const srcHash = await calculerSourceHashGps(null, allGpsPoints, null);
+assert.match(srcHash, /^[a-f0-9]{64}$/);
+
+console.log('✅ Compatibilité 100 % validée avec /home/sid/POINTAGE/pointage.csv + v2.2 (Profil, Contrat & Annexe GPS PDF) !');
 console.log(`   • Enregistrements lus     : ${events.length} (réf. Python : ${refCert.nombre_enregistrements})`);
 console.log(`   • Journées auditées       : ${certificat.nombre_journees_traitees} (réf. Python : ${refCert.nombre_journees_traitees})`);
 console.log(`   • Anomalies détectées     : ${anomalies.length}`);

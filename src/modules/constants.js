@@ -3,7 +3,7 @@
  * Compatibles à 100 % avec le registre pointage.csv existant.
  */
 
-export const APP_VERSION = '2.1.0';
+export const APP_VERSION = '2.3.1';
 export const TIMEZONE_PARIS = 'Europe/Paris';
 
 export const SALARIE_NOM = 'Hamid HOUSSAINI';
@@ -91,7 +91,10 @@ export const DEFAULT_SETTINGS = {
   driveProfileFileId: '',
   autoSyncDrive: true,
   pinHash: '',
-  pinSalt: ''
+  pinSalt: '',
+  biometricEnabled: true,
+  profilePwdHash: '',
+  profilePwdSalt: ''
 };
 
 export const PROFILE_SYNC_KEYS = [

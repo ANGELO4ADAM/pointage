@@ -23,6 +23,12 @@ import { isPdfFilename } from './csv_io.js';
 import { getAllPhotosMeta, getPhoto, getPhotoNamesSet } from './db.js';
 import { recupererPhotoDepuisDriveSiAbsente } from './drive_sync.js';
 import { blobToBase64, partagerOuTelechargerBlob } from './native.js';
+import {
+  extrairePointsGps,
+  genererCarteBilanGps,
+  genererMiniCarteGps,
+  selectionner3GpsCibles
+} from './geo_map.js';
 
 function cleanPdfText(str) {
   return String(str ?? '')
@@ -73,7 +79,7 @@ function drawFooters(doc, hashGlobal, settings = null) {
 /**
  * 1. Génère le Rapport Officiel de Pointage Certifié (global ou d'une journée).
  */
-export async function buildRapportPointagePdfBlob(events, { dateCible = null, includePhotos = true, settings = null } = {}) {
+export async function buildRapportPointagePdfBlob(events, { dateCible = null, includePhotos = true, includeGeoMap = true, settings = null } = {}) {
   const { hashGlobal } = await genererCertificatScellement(events);
   const filtered = dateCible ? events.filter((e) => e.date === dateCible) : events;
   const synth = dateCible ? calculerSyntheseJournee(filtered) : null;
@@ -185,6 +191,241 @@ export async function buildRapportPointagePdfBlob(events, { dateCible = null, in
     if (ev.photoName && !seenPhotoNames.has(ev.photoName)) {
       seenPhotoNames.add(ev.photoName);
       photoNames.push({ name: ev.photoName, dateHeure: ev.dateHeure, action: ev.action, hash: ev.hash });
+    }
+  }
+
+  // --- ANNEXE GÉOGRAPHIQUE & GEOFENCING (CARTE-BILAN AUTOMATIQUE + 3 CARTES CLÉS + RELEVÉS GPS) ---
+  const pointsGps = includeGeoMap ? extrairePointsGps(filtered, settings) : [];
+  if (includeGeoMap && pointsGps.length > 0) {
+    const nbSurSite = pointsGps.filter((p) => p.surSite).length;
+    const siteLat = Number(settings?.gpsLat) || 48.9065;
+    const siteLon = Number(settings?.gpsLon) || 2.4864;
+
+    doc.addPage();
+    drawHeader(
+      doc,
+      'ANNEXE GEOGRAPHIQUE & GEOFENCING CERTIFIE',
+      `Carte-bilan automatique, zone de geolocalisation (${rayon}m) et points cles GPS`,
+      [41, 128, 185]
+    );
+    y = 33;
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.2);
+    doc.setTextColor(71, 85, 105);
+    const introGeo = cleanPdfText(
+      `Zone officielle : ${entNom} (Lat ${siteLat.toFixed(5)}, Lon ${siteLon.toFixed(5)} - rayon ${rayon} m). ` +
+      `${nbSurSite}/${pointsGps.length} releve(s) GPS certifies dans le perimetre. ` +
+      `Carte-bilan chronologique generee automatiquement avec empreinte SHA-256 et 3 points cartographiques cles.`
+    );
+    const introLines = doc.splitTextToSize(introGeo, 180);
+    doc.text(introLines, 15, y);
+    y += introLines.length * 4 + 3;
+
+    // 1. Carte-bilan journalière / globale pleine largeur (1280x860 -> 174x116.9 mm)
+    let carteBilan = null;
+    try {
+      carteBilan = await genererCarteBilanGps(pointsGps, {
+        dateCible,
+        synthese: synth,
+        settings
+      });
+    } catch {
+      carteBilan = null;
+    }
+
+    if (carteBilan?.dataUrl) {
+      const cbX = 15;
+      const cbW = 180;
+      const cbImgW = 174;
+      const cbImgH = cbImgW * (860 / 1280); // ~116.9 mm
+      const cbCardH = cbImgH + 20;
+
+      if (y + cbCardH > 276) {
+        doc.addPage();
+        drawHeader(doc, 'ANNEXE GEOGRAPHIQUE & GEOFENCING CERTIFIE', 'Carte-bilan automatique GPS', [41, 128, 185]);
+        y = 33;
+      }
+
+      doc.setFillColor(245, 248, 252);
+      doc.setDrawColor(41, 128, 185);
+      doc.rect(cbX, y, cbW, cbCardH, 'FD');
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(27, 42, 74);
+      const cbTitle = dateCible
+        ? `CARTE-BILAN & TIMELINE GPS AUTOMATIQUE (${dateCible})  |  ${carteBilan.surSiteCount}/${carteBilan.pointsCount} releves sur site`
+        : `CARTE-BILAN GLOBALE & ZONE DE GEOLOCALISATION  |  ${carteBilan.surSiteCount}/${carteBilan.pointsCount} releves sur site`;
+      doc.text(cleanPdfText(cbTitle), cbX + 3, y + 5);
+
+      doc.addImage(carteBilan.dataUrl, 'PNG', cbX + 3, y + 7.5, cbImgW, cbImgH, undefined, 'FAST');
+
+      const yMeta = y + 7.5 + cbImgH + 4.2;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7);
+      doc.setTextColor(52, 73, 94);
+      doc.text('Sceau PNG SHA-256 :', cbX + 3, yMeta);
+      doc.setFont('courier', 'bold');
+      doc.setFontSize(6.6);
+      doc.setTextColor(41, 128, 185);
+      doc.text(String(carteBilan.pngSha256 || 'N/A'), cbX + 31, yMeta);
+
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(6.8);
+      doc.setTextColor(100, 110, 120);
+      doc.text(
+        cleanPdfText(`Archive : ${carteBilan.filename}  |  Empreinte source GPS : ${String(carteBilan.sourceHash || '').slice(0, 24)}...`),
+        cbX + 3,
+        yMeta + 4.2
+      );
+
+      y += cbCardH + 6;
+    }
+
+    // 2. Les 3 cartes clés (Ouverture, Césure, Fermeture)
+    const cibles3 = selectionner3GpsCibles(pointsGps, synth);
+    const colW = 85;
+    const colXs = [15, 110];
+    const cardH = 74;
+
+    for (let rowStart = 0; rowStart < cibles3.length; rowStart += 2) {
+      const batch = cibles3.slice(rowStart, rowStart + 2);
+      if (y + cardH > 276) {
+        doc.addPage();
+        drawHeader(doc, 'ANNEXE GEOGRAPHIQUE & GEOFENCING CERTIFIE', 'Points cartographiques cles (Ouverture, Cesure, Fermeture)', [41, 128, 185]);
+        y = 33;
+      }
+
+      for (let colIdx = 0; colIdx < batch.length; colIdx++) {
+        const { label: labelCible, point: pt } = batch[colIdx];
+        const cx = colXs[colIdx];
+
+        doc.setFillColor(248, 250, 252);
+        doc.setDrawColor(210, 220, 230);
+        doc.rect(cx, y, colW, cardH, 'FD');
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8);
+        doc.setTextColor(41, 128, 185);
+        doc.text(cleanPdfText(`Point cle : ${labelCible}`), cx + 2.5, y + 4.5);
+
+        let miniDataUrl = null;
+        try {
+          miniDataUrl = await genererMiniCarteGps(pt, settings);
+        } catch {
+          miniDataUrl = null;
+        }
+
+        const imgX = cx + 2;
+        const imgY = y + 6.5;
+        const imgW = 81;
+        const imgH = 46;
+        if (miniDataUrl) {
+          doc.addImage(miniDataUrl, 'PNG', imgX, imgY, imgW, imgH, undefined, 'FAST');
+        } else {
+          doc.setFillColor(239, 244, 250);
+          doc.rect(imgX, imgY, imgW, imgH, 'F');
+          doc.setFont('helvetica', 'italic');
+          doc.setFontSize(7.5);
+          doc.setTextColor(127, 140, 141);
+          doc.text('Apercu carte indisponible', imgX + imgW / 2, imgY + 23, { align: 'center' });
+        }
+
+        const yTxt = imgY + imgH + 4.5;
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.5);
+        doc.setTextColor(44, 62, 80);
+        doc.text(cleanPdfText(`Horodatage : ${pt.dateHeure}`), cx + 2.5, yTxt);
+
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(6.8);
+        doc.setTextColor(71, 85, 105);
+        doc.text(cleanPdfText(`Action : ${pt.label}`).slice(0, 44), cx + 2.5, yTxt + 4.2);
+
+        doc.setFont('courier', 'normal');
+        doc.setFontSize(6.6);
+        doc.text(`Lat ${pt.lat.toFixed(5)}, Lon ${pt.lon.toFixed(5)}`, cx + 2.5, yTxt + 8.4);
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7);
+        if (pt.surSite) {
+          doc.setTextColor(22, 163, 74);
+        } else {
+          doc.setTextColor(220, 38, 38);
+        }
+        doc.text(
+          cleanPdfText(`Distance site : ${Math.round(pt.distM)} m - ${pt.surSite ? 'SUR SITE VALIDE' : 'HORS ZONE'}`),
+          cx + 2.5,
+          yTxt + 12.6
+        );
+      }
+
+      y += cardH + 5;
+    }
+
+    // 3. Tableau récapitulatif complet de tous les relevés GPS de la sélection
+    const drawGeoTableHeader = () => {
+      doc.setFillColor(27, 42, 74);
+      doc.setTextColor(255, 255, 255);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.5);
+      doc.rect(15, y, 180, 6.5, 'F');
+      doc.text('Horodatage', 17, y + 4.4);
+      doc.text('Evenement', 50, y + 4.4);
+      doc.text('Coordonnees WGS84', 96, y + 4.4);
+      doc.text('Distance', 146, y + 4.4);
+      doc.text('Zone', 168, y + 4.4);
+      y += 6.5;
+    };
+
+    if (y > 248) {
+      doc.addPage();
+      drawHeader(doc, 'ANNEXE GEOGRAPHIQUE & GEOFENCING CERTIFIE', 'Releve integral des positions GPS certifiees', [41, 128, 185]);
+      y = 33;
+    } else {
+      y += 2;
+    }
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(27, 42, 74);
+    doc.text(cleanPdfText(`RELEVE INTEGRAL DES POSITIONS GPS (${pointsGps.length} point(s) certifies)`), 15, y);
+    y += 4;
+    drawGeoTableHeader();
+
+    for (let i = 0; i < pointsGps.length; i++) {
+      const pt = pointsGps[i];
+      if (y > 276) {
+        doc.addPage();
+        drawHeader(doc, 'ANNEXE GEOGRAPHIQUE & GEOFENCING CERTIFIE', 'Suite du releve integral des positions GPS', [41, 128, 185]);
+        y = 33;
+        drawGeoTableHeader();
+      }
+      if (i % 2 === 1) {
+        doc.setFillColor(248, 250, 252);
+        doc.rect(15, y, 180, 5.2, 'F');
+      }
+      doc.setDrawColor(226, 232, 240);
+      doc.rect(15, y, 180, 5.2, 'S');
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7);
+      doc.setTextColor(15, 23, 42);
+      doc.text(cleanPdfText(pt.dateHeure).slice(0, 19), 17, y + 3.6);
+      doc.text(cleanPdfText(pt.label).slice(0, 24), 50, y + 3.6);
+      doc.setFont('courier', 'normal');
+      doc.text(`${pt.lat.toFixed(5)}, ${pt.lon.toFixed(5)}`, 96, y + 3.6);
+      doc.setFont('helvetica', 'normal');
+      doc.text(`${Math.round(pt.distM)} m`, 146, y + 3.6);
+      doc.setFont('helvetica', 'bold');
+      if (pt.surSite) {
+        doc.setTextColor(22, 163, 74);
+        doc.text('SUR SITE', 168, y + 3.6);
+      } else {
+        doc.setTextColor(220, 38, 38);
+        doc.text('HORS ZONE', 168, y + 3.6);
+      }
+      y += 5.2;
     }
   }
 

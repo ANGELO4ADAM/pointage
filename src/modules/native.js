@@ -3,7 +3,7 @@
  * Gère : Caméra, Lecture EXIF, Géolocalisation GPS, Partage/Export fichier, Réseau.
  */
 
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { Camera, CameraResultType, CameraSource } from '@capacitor/camera';
 import { Geolocation } from '@capacitor/geolocation';
 import { Filesystem, Directory } from '@capacitor/filesystem';
@@ -11,6 +11,8 @@ import { Share } from '@capacitor/share';
 import { Network } from '@capacitor/network';
 import exifr from 'exifr';
 import { nowParisISO } from './constants.js';
+
+const PointageBiometric = registerPlugin('PointageBiometric');
 
 export function isNativePlatform() {
   return Capacitor.isNativePlatform();
@@ -191,5 +193,47 @@ export function onNetworkReconnect(callback) {
     });
   } else if (typeof window !== 'undefined') {
     window.addEventListener('online', callback);
+  }
+}
+
+/**
+ * Vérifie si la biométrie Android (empreinte digitale / visage) est configurée sur l'appareil.
+ */
+export async function isBiometricAvailable() {
+  if (!isNativePlatform()) return false;
+  try {
+    const res = await PointageBiometric.isAvailable();
+    return Boolean(res?.available);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Déclenche le dialogue système Android d'empreinte digitale / biométrie.
+ */
+export async function authenticateBiometric({
+  title = 'Déverrouillage biométrique',
+  subtitle = 'Pointage Prud’hommes',
+  description = 'Confirmez votre identité par empreinte digitale.',
+  negativeButtonText = 'Utiliser le code'
+} = {}) {
+  if (!isNativePlatform()) {
+    return { authenticated: false, error: 'Non disponible hors Android.' };
+  }
+  try {
+    const res = await PointageBiometric.authenticate({
+      title,
+      subtitle,
+      description,
+      negativeButtonText
+    });
+    return {
+      authenticated: Boolean(res?.authenticated),
+      cancelled: Boolean(res?.cancelled),
+      error: res?.error || ''
+    };
+  } catch (err) {
+    return { authenticated: false, error: err?.message || String(err) };
   }
 }

@@ -9,6 +9,7 @@
 
 import { registerPlugin } from '@capacitor/core';
 import {
+  ACTIONS,
   TIMEZONE_PARIS,
   nowParisISO,
   todayParisDate,
@@ -89,6 +90,19 @@ function addMinutesToHHMM(hhmm, deltaMin) {
   return `${hh}:${mm}`;
 }
 
+function findLastPauseDepartHHMM(events, dateStr) {
+  let found = null;
+  for (const ev of events || []) {
+    if (ev?.date !== dateStr) continue;
+    const act = String(ev.action || '').toLowerCase();
+    if (act.includes('pause') && (act.includes('départ') || act.includes('depart'))) {
+      const t = String(ev.dateHeure || '').split(/\s+/)[1] || '';
+      if (t.length >= 5) found = t.slice(0, 5);
+    }
+  }
+  return found;
+}
+
 /**
  * Construit la liste des prochains rappels intelligents à programmer (aujourd'hui + 6 jours).
  */
@@ -99,6 +113,7 @@ export function buildReminderSchedule(events, settings, nowMs = Date.now()) {
   const etatToday = obtenirEtatJournee(events || [], today);
   const repos = Array.isArray(settings.joursReposHebdo) ? settings.joursReposHebdo : [0];
   const rayon = Number(settings.gpsRayon) || 200;
+  const pauseMin = Math.max(15, Math.min(180, Number(settings.pauseContratMin ?? 60)));
 
   const hEntree = settings.rappelEntreeHeure || '09:05';
   const hPause = settings.rappelPauseHeure || '13:00';
@@ -145,13 +160,35 @@ export function buildReminderSchedule(events, settings, nowMs = Date.now()) {
             `Pensez à pointer votre Entrée sur site (< ${rayon} m) avec photo justificative.`
           );
         }
-        if (etatToday.nbPauseDep === 0 && etatToday.nbPauseRet === 0) {
+        if (etatToday.enPause) {
+          // Rappel intelligent : retour de pause oublié après la durée contractuelle + 10 min
+          const hPauseDep = findLastPauseDepartHHMM(events, today);
+          const hRetourOubli = addMinutesToHHMM(hPauseDep, pauseMin + 10);
+          pushIfFuture(
+            hRetourOubli,
+            'pause_retour_oubli',
+            '⏰ Retour de Pause non pointé !',
+            `Votre pause a dépassé ${pauseMin} min. Pensez à pointer votre Retour de Pause.`
+          );
+        } else if (etatToday.nbPauseDep === 0 && etatToday.nbPauseRet === 0) {
           pushIfFuture(
             hPause,
             'pause',
             '🍔 Rappel Pause Midi',
             'N’oubliez pas de pointer votre Pause Midi pour un calcul net irréprochable.'
           );
+          // Alerte intelligente Art. L. 3121-16 : 6h05 de service continu sans pause pointée
+          if (etatToday.aEntree && etatToday.heureEntree) {
+            const hPause6h = addMinutesToHHMM(etatToday.heureEntree.slice(0, 5), 365);
+            if (hPause6h && hPause6h !== hPause) {
+              pushIfFuture(
+                hPause6h,
+                'pause_oubli_6h',
+                '⚠️ 6h travaillées sans Pause Midi pointée',
+                'Pensez à pointer votre Pause Midi (ou consignez un refus de pause en Incident).'
+              );
+            }
+          }
         }
         pushIfFuture(
           hSortie,
@@ -167,6 +204,16 @@ export function buildReminderSchedule(events, settings, nowMs = Date.now()) {
             '⚠️ Journée toujours ouverte !',
             'Votre Sortie (Soir) n’est pas encore pointée. Clôturez votre journée pour la sceller SHA-256.'
           );
+          // Relance de sécurité supplémentaire (+45 min) si une Entrée est active et non clôturée
+          if (etatToday.aEntree) {
+            const hSortie3 = addMinutesToHHMM(hSortie, 45);
+            pushIfFuture(
+              hSortie3,
+              'sortie_relance_urgente',
+              '🚨 Oubli de Sortie Soir détecté !',
+              'Vous avez pointé votre Entrée ce matin mais pas encore la Sortie. Clôturez maintenant.'
+            );
+          }
         }
       }
     } else {
@@ -186,7 +233,73 @@ export function buildReminderSchedule(events, settings, nowMs = Date.now()) {
     }
   }
 
-  return items.slice(0, 18);
+  return items.slice(0, 20);
+}
+
+/**
+ * Évalue en direct si l'utilisateur semble avoir oublié un pointage clé aujourd'hui
+ * (Retour de pause dépassé, Sortie non pointée après l'heure prévue / > 10h, ou 6h sans pause).
+ */
+export function evaluerAlerteOubliEnDirect(events, settings, nowMs = Date.now()) {
+  const today = todayParisDate(new Date(nowMs));
+  const etat = obtenirEtatJournee(events || [], today);
+  if (!etat.aEntree || etat.estCloturee) return null;
+
+  const pauseMin = Math.max(15, Math.min(180, Number(settings?.pauseContratMin ?? 60)));
+  const hSortie = settings?.rappelSortieHeure || '19:50';
+
+  // 1. Retour de pause oublié (en pause depuis plus de pauseContratMin + 15 min)
+  if (etat.enPause) {
+    const hPauseDep = findLastPauseDepartHHMM(events, today);
+    if (hPauseDep) {
+      const depMs = parisDateTimeToEpochMs(today, hPauseDep);
+      const elapsedMin = Math.floor((nowMs - depMs) / 60000);
+      if (depMs > 0 && elapsedMin >= pauseMin + 15) {
+        return {
+          level: 'warn',
+          kind: 'pause_retour_oubli',
+          title: `⏰ Retour de Pause oublié ? (${elapsedMin} min écoulées)`,
+          message: `Pause commencée à ${hPauseDep} (durée prévue : ${pauseMin} min). Pointez votre retour si vous avez repris le travail.`,
+          actionLabel: '🍔 Pointer Retour Pause',
+          actionValue: ACTIONS.PAUSE_RETOUR
+        };
+      }
+    }
+  }
+
+  // 2. Sortie soir oubliée (heure actuelle >= rappelSortieHeure OU > 10h15 depuis l'Entrée)
+  const sortieRefMs = parisDateTimeToEpochMs(today, hSortie);
+  const entreeMs = etat.heureEntree ? parisDateTimeToEpochMs(today, etat.heureEntree.slice(0, 5)) : 0;
+  const elapsedWorkMin = entreeMs > 0 ? Math.floor((nowMs - entreeMs) / 60000) : 0;
+
+  if ((sortieRefMs > 0 && nowMs >= sortieRefMs) || elapsedWorkMin >= 615) {
+    const hrs = Math.floor(elapsedWorkMin / 60);
+    const mins = elapsedWorkMin % 60;
+    return {
+      level: 'danger',
+      kind: 'sortie_oubli',
+      title: `🚨 Sortie (Soir) non pointée (${hrs}h${String(mins).padStart(2, '0')} depuis l’Entrée)`,
+      message: `Entrée pointée à ${etat.heureEntree?.slice(0, 5) || '--:--'}. Pensez à clôturer votre journée avant de quitter le périmètre GPS du magasin.`,
+      actionLabel: '🔴 Clôturer (Sortie Soir)',
+      actionValue: ACTIONS.SORTIE
+    };
+  }
+
+  // 3. Pause Midi non pointée après 6h de service continu (Art. L. 3121-16)
+  if (etat.nbPauseDep === 0 && etat.nbPauseRet === 0 && elapsedWorkMin >= 360) {
+    const hrs = Math.floor(elapsedWorkMin / 60);
+    const mins = elapsedWorkMin % 60;
+    return {
+      level: 'warn',
+      kind: 'pause_oubli_6h',
+      title: `🍔 ${hrs}h${String(mins).padStart(2, '0')} de service sans Pause Midi pointée`,
+      message: 'Au-delà de 6h continues (Art. L. 3121-16), pensez à pointer votre Pause Midi ou à consigner un Incident si elle vous est refusée.',
+      actionLabel: '🍔 Pointer Pause Midi',
+      actionValue: ACTIONS.PAUSE_DEPART
+    };
+  }
+
+  return null;
 }
 
 export async function checkReminderPermission() {
